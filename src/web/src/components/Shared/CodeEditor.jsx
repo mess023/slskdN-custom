@@ -30,8 +30,6 @@ const extensions = [
 ];
 
 const CodeEditor = ({ onChange = () => {}, theme, value, ...rest }) => {
-  console.log(defaultHighlightStyle);
-
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const handleChange = useCallback(
