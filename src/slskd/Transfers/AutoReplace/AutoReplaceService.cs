@@ -77,6 +77,12 @@ namespace slskd.Transfers.AutoReplace
         public long Size { get; set; }
 
         /// <summary>
+        ///     Gets or sets the playing time in seconds, when known. Sizes of different lossless formats cannot be
+        ///     compared, so an alternative in another lossless format is judged on this instead.
+        /// </summary>
+        public int? Length { get; set; }
+
+        /// <summary>
         ///     Gets or sets the maximum size difference percentage for alternatives.
         /// </summary>
         public double Threshold { get; set; } = 5.0;
@@ -244,6 +250,17 @@ namespace slskd.Transfers.AutoReplace
             TransferStates.Completed | TransferStates.Rejected,
         };
 
+        private const TransferStates QueuedRemotely = TransferStates.Queued | TransferStates.Remotely;
+
+        // ponytail: fixed bounds for how small lossless compression makes a file; unusual bit depths fall outside
+        // them when no playing time is known. Read the sample format from the search result if that ever matters.
+        private const double MinimumCompressedShare = 0.30;
+        private const double MaximumCompressedShare = 0.85;
+        private const int CrossFormatLengthToleranceSeconds = 5;
+        private static readonly HashSet<string> UncompressedExtensions = new(StringComparer.Ordinal) { "wav", "aiff", "aif" };
+        private static readonly HashSet<string> CompressedLosslessExtensions = new(StringComparer.Ordinal) { "flac", "alac", "ape", "wv" };
+        private static readonly TimeSpan CancelPollInterval = TimeSpan.FromMilliseconds(100);
+        private static readonly TimeSpan PeerDeliveringWindow = TimeSpan.FromHours(1);
         private static readonly TimeSpan DefaultSearchCompletionTimeout = TimeSpan.FromSeconds(45);
         private static readonly TimeSpan DefaultSearchPollInterval = TimeSpan.FromSeconds(2);
         private readonly SemaphoreSlim _searchBudgetGate = new(1, 1);
@@ -301,51 +318,108 @@ namespace slskd.Transfers.AutoReplace
 
         private TimeSpan? MinimumSearchIntervalOverride { get; }
 
+        /// <summary>
+        ///     Gets how long a replacement waits for its cancelled original to end before it lets the rest happen in
+        ///     the background (settable for tests).
+        /// </summary>
+        internal TimeSpan CancelSettleTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        ///     Gets how long the background follow-up keeps waiting for a slow cancellation (settable for tests).
+        /// </summary>
+        internal TimeSpan CancelFollowUpTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
         private ILogger Log { get; } = Serilog.Log.ForContext<AutoReplaceService>();
 
         /// <inheritdoc/>
         public IEnumerable<SlskdTransfer> GetStuckDownloads()
         {
-            var stuckDownloads = Transfers.Downloads.List(t =>
-                StuckStates.Any(s => t.State == s));
             var exclusions = OptionsMonitor.CurrentValue?.Filters.Download.Exclude ?? Array.Empty<string>();
-            stuckDownloads = stuckDownloads
+            var stuckDownloads = Transfers.Downloads
+                .List(t => StuckStates.Any(s => t.State == s))
                 .Where(download => !DownloadFilter.IsExcluded(download.Filename, exclusions))
                 .ToList();
 
+            // A download that keeps waiting in a peer's queue is stuck too, although it has not failed. The time
+            // filter is applied below, across attempts: the current attempt alone starts over at every restart.
+            var queueTimeoutHours = OptionsMonitor.CurrentValue?.AutoReplace.QueueTimeoutHours ?? 0;
+            var known = stuckDownloads.Select(download => download.Id).ToHashSet();
+            var waiting = queueTimeoutHours > 0
+                ? Transfers.Downloads
+                    .List(t => t.State == QueuedRemotely)
+                    .Where(download => download.State == QueuedRemotely && known.Add(download.Id))
+                    .Where(download => !DownloadFilter.IsExcluded(download.Filename, exclusions))
+                    .ToList()
+                : new List<SlskdTransfer>();
+
+            // A peer that is sending us something right now, or did so within the last hour, is working through our
+            // files one by one: the rest of an album waits in its queue by design and is not stuck.
+            if (waiting.Count > 0)
+            {
+                var deliveredSince = DateTime.UtcNow - PeerDeliveringWindow;
+                var delivering = Transfers.Downloads
+                    .List(t => t.State == TransferStates.InProgress ||
+                        (t.State == (TransferStates.Completed | TransferStates.Succeeded) && t.EndedAt > deliveredSince))
+                    .Where(t => t.State == TransferStates.InProgress ||
+                        (t.State == (TransferStates.Completed | TransferStates.Succeeded) && t.EndedAt > deliveredSince))
+                    .Select(t => t.Username)
+                    .ToHashSet(StringComparer.Ordinal);
+                waiting.RemoveAll(download => delivering.Contains(download.Username));
+            }
+
             var maxRetries = OptionsMonitor.CurrentValue?.AutoReplace.MaxRetries ?? 0;
-            if (maxRetries == 0)
+            if (maxRetries == 0 && waiting.Count == 0)
             {
                 return stuckDownloads;
             }
 
-            var downloads = stuckDownloads.ToList();
-            var requestIds = downloads
+            var requestIds = stuckDownloads
+                .Concat(waiting)
                 .Where(download => download.RequestId.HasValue)
                 .Select(download => download.RequestId!.Value)
                 .Distinct()
                 .ToArray();
 
             var attemptsByRequest = requestIds.Length == 0
-                ? new Dictionary<Guid, int>()
+                ? new Dictionary<Guid, List<SlskdTransfer>>()
                 : Transfers.Downloads
                     .List(
                         transfer => transfer.RequestId.HasValue && requestIds.Contains(transfer.RequestId.Value),
                         includeRemoved: true)
                     .GroupBy(transfer => transfer.RequestId!.Value)
-                    .ToDictionary(group => group.Key, group => group.Count());
+                    .ToDictionary(group => group.Key, group => group.ToList());
 
-            return downloads.Where(download =>
+            IReadOnlyList<SlskdTransfer> AttemptsOf(SlskdTransfer download)
+                => download.RequestId.HasValue && attemptsByRequest.TryGetValue(download.RequestId.Value, out var attempts)
+                    ? attempts
+                    : Array.Empty<SlskdTransfer>();
+
+            var now = DateTime.UtcNow;
+            stuckDownloads.AddRange(waiting.Where(download =>
+                IsQueueTimeoutDue(WaitingSince(download, AttemptsOf(download)), download.AutoReplaceAttempts, queueTimeoutHours, now)));
+
+            if (maxRetries == 0)
             {
-                var replacementCount = download.AutoReplaceAttempts;
-                if (download.RequestId.HasValue && attemptsByRequest.TryGetValue(download.RequestId.Value, out var attemptCount))
-                {
-                    replacementCount = Math.Max(replacementCount, Math.Max(0, attemptCount - 1));
-                }
+                return stuckDownloads;
+            }
+
+            return stuckDownloads.Where(download =>
+            {
+                // An attempt that a restart cut short, or that the peer put off because its queue was full, is not a
+                // replacement. Counting those used up the budget of exactly the downloads that waited longest.
+                var replacementCount = Math.Max(
+                    download.AutoReplaceAttempts,
+                    Math.Max(0, AttemptsOf(download).Count(attempt => !WasPutOff(attempt)) - 1));
 
                 if (replacementCount < maxRetries)
                 {
                     return true;
+                }
+
+                // a download that simply keeps waiting in a queue would add this line every cycle for as long as it waits
+                if (download.State == QueuedRemotely)
+                {
+                    return false;
                 }
 
                 Log.Information(
@@ -355,6 +429,129 @@ namespace slskd.Transfers.AutoReplace
                     maxRetries);
                 return false;
             });
+        }
+
+        /// <summary>
+        ///     True when a download waiting in a peer's queue is due for (another) alternative-source search. Every
+        ///     search already spent on it buys one more timeout period, so the searches are spread out instead of
+        ///     using up the whole retry budget within minutes.
+        /// </summary>
+        internal static bool IsQueueTimeoutDue(DateTime waitingSince, int searchesSpent, int timeoutHours, DateTime now)
+            => now - waitingSince >= TimeSpan.FromHours((double)timeoutHours * (searchesSpent + 1));
+
+        /// <summary>
+        ///     The moment a download's request first stood in the queue of the peer it is waiting at now. A restart
+        ///     ends the attempt and a new one is queued with the same peer; the wait runs on across those attempts.
+        ///     A replacement at another peer starts a new wait. Only time in the peer's queue counts (EnqueuedAt, set when
+        ///     the peer queued the file): an attempt that only ever waited here, in the local batch of
+        ///     transfers.download.per_user_batch_size, adds nothing.
+        /// </summary>
+        internal static DateTime WaitingSince(SlskdTransfer download, IEnumerable<SlskdTransfer> attemptsOfRequest)
+        {
+            var since = download.EnqueuedAt ?? download.RequestedAt;
+            var earlier = attemptsOfRequest
+                .Where(attempt => attempt.Id != download.Id && attempt.RequestedAt <= download.RequestedAt)
+                .OrderByDescending(attempt => attempt.RequestedAt);
+
+            foreach (var attempt in earlier)
+            {
+                if (!string.Equals(attempt.Username, download.Username, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                if (attempt.EnqueuedAt is { } started && started < since)
+                {
+                    since = started;
+                }
+            }
+
+            return since;
+        }
+
+        /// <summary>
+        ///     True for an attempt that ended without the source having failed: the application was restarted, or the
+        ///     peer's queue was full at that moment.
+        /// </summary>
+        internal static bool WasPutOff(SlskdTransfer attempt)
+            => string.Equals(attempt.Exception, Application.ApplicationShutdownTransferExceptionMessage, StringComparison.Ordinal)
+                || DownloadService.IsQueueLimitRejection(attempt);
+
+        /// <summary>
+        ///     Decides whether a search result may stand in for the wanted file, and how far its size is off (percent,
+        ///     used for ranking and for the caller's threshold).
+        /// </summary>
+        /// <remarks>
+        ///     Same format (or WAV for AIFF, FLAC for ALAC: comparable sizes): the size may differ by twice the
+        ///     threshold, as before. Lossy never stands in for lossless or the other way round. Between an uncompressed
+        ///     and a compressed lossless format the size says little (a FLAC is roughly 30 to 85 percent of its WAV),
+        ///     so the playing time decides when both are known, and that size band when they are not.
+        /// </remarks>
+        internal static bool TryGetSizeDeviation(
+            string wantedFilename,
+            long wantedSize,
+            int? wantedLength,
+            string candidateFilename,
+            long candidateSize,
+            int? candidateLength,
+            double threshold,
+            out double deviationPercent)
+        {
+            deviationPercent = 0;
+            if (wantedSize <= 0 || candidateSize <= 0)
+            {
+                return false;
+            }
+
+            var wanted = GetExtension(wantedFilename)?.ToLowerInvariant();
+            var candidate = GetExtension(candidateFilename)?.ToLowerInvariant();
+            var sameFormat = string.IsNullOrEmpty(wanted) || string.IsNullOrEmpty(candidate) || wanted == candidate;
+            var wantedCompressed = CompressedLosslessExtensions.Contains(wanted ?? string.Empty);
+            var candidateCompressed = CompressedLosslessExtensions.Contains(candidate ?? string.Empty);
+
+            if (!sameFormat)
+            {
+                var bothLossless =
+                    (wantedCompressed || UncompressedExtensions.Contains(wanted!)) &&
+                    (candidateCompressed || UncompressedExtensions.Contains(candidate!));
+                if (!bothLossless)
+                {
+                    return false;
+                }
+            }
+
+            if (sameFormat || wantedCompressed == candidateCompressed)
+            {
+                deviationPercent = Math.Abs(candidateSize - wantedSize) / (double)wantedSize * 100;
+                return deviationPercent <= threshold * 2;
+            }
+
+            if (wantedLength > 0 && candidateLength > 0)
+            {
+                // the same recording, to within a few seconds of silence; another edit or mix is minutes off
+                return Math.Abs(wantedLength.Value - candidateLength.Value) <= CrossFormatLengthToleranceSeconds;
+            }
+
+            // no playing time to go on: accept only a size that fits the other format, and rank it last
+            var compressedShare = wantedCompressed ? wantedSize / (double)candidateSize : candidateSize / (double)wantedSize;
+            deviationPercent = threshold;
+            return compressedShare >= MinimumCompressedShare && compressedShare <= MaximumCompressedShare;
+        }
+
+        private async Task<bool> WaitUntilEndedAsync(Guid id, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            for (var waited = TimeSpan.Zero; waited < timeout; waited += CancelPollInterval)
+            {
+                // a record that is gone has ended as well
+                if (Transfers.Downloads.Find(t => t.Id == id)?.State.HasFlag(TransferStates.Completed) != false)
+                {
+                    return true;
+                }
+
+                await Task.Delay(CancelPollInterval, cancellationToken);
+            }
+
+            return false;
         }
 
         /// <inheritdoc/>
@@ -469,21 +666,13 @@ namespace slskd.Transfers.AutoReplace
                             continue;
                         }
 
-                        // Check extension match
-                        var fileExt = GetExtension(file.Filename)?.ToLowerInvariant();
-                        if (!string.IsNullOrEmpty(expectedExt) && !string.IsNullOrEmpty(fileExt) && fileExt != expectedExt)
-                        {
-                            continue;
-                        }
-
-                        // Check size difference
+                        // Check format and size (or, across lossless formats, duration)
                         if (file.Size <= 0)
                         {
                             continue;
                         }
 
-                        var sizeDiff = Math.Abs(file.Size - request.Size) / (double)request.Size * 100;
-                        if (sizeDiff > request.Threshold * 2)
+                        if (!TryGetSizeDeviation(request.Filename, request.Size, request.Length, file.Filename, file.Size, file.Length, request.Threshold, out var sizeDiff))
                         {
                             continue;
                         }
@@ -520,17 +709,22 @@ namespace slskd.Transfers.AutoReplace
 
                 var rankedSources = await RankingService.RankSourcesAsync(sourceCandidates, cancellationToken);
 
-                // Convert back to AlternativeCandidate, taking top 10
-                candidates = rankedSources.Take(10).Select(r => new AlternativeCandidate
-                {
-                    Username = r.Username,
-                    Filename = r.Filename,
-                    Size = r.Size,
-                    SizeDiffPercent = r.SizeDiffPercent ?? 0,
-                    HasFreeUploadSlot = r.HasFreeUploadSlot,
-                    QueueLength = r.QueueLength,
-                    UploadSpeed = r.UploadSpeed,
-                }).ToList();
+                // Convert back to AlternativeCandidate, taking top 10. The same format comes first; another lossless
+                // format is the next best thing (a FLAC for a WAV that cannot be had), in ranking order within each.
+                candidates = rankedSources
+                    .OrderBy(r => string.Equals(GetExtension(r.Filename), expectedExt, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .Take(10)
+                    .Select(r => new AlternativeCandidate
+                    {
+                        Username = r.Username,
+                        Filename = r.Filename,
+                        Size = r.Size,
+                        SizeDiffPercent = r.SizeDiffPercent ?? 0,
+                        HasFreeUploadSlot = r.HasFreeUploadSlot,
+                        QueueLength = r.QueueLength,
+                        UploadSpeed = r.UploadSpeed,
+                    })
+                    .ToList();
 
                 if (candidates.Count > 0)
                 {
@@ -592,10 +786,61 @@ namespace slskd.Transfers.AutoReplace
                 // Capture the original before removal so the UI can drop the
                 // exact row the instant the replacement is enqueued, rather
                 // than waiting for the periodic reconcile.
+                // Read fresh: a cycle finds its candidates first and then searches for minutes. A download that has
+                // started, or come in, since then is not stuck any more and must not be cancelled.
                 var original = Transfers.Downloads.Find(t => t.Id == originalGuid);
+                if (original != default && original.State != QueuedRemotely && !StuckStates.Contains(original.State))
+                {
+                    Log.Information("Not replacing download {Id} of {Filename}: it is {State} now",
+                        originalGuid, LoggingSanitizer.SanitizeFilePath(CleanTrackTitle(original.Filename)), original.State);
+                    return false;
+                }
 
-                // Cancel and remove the original download
-                Transfers.Downloads.TryCancel(originalGuid);
+                // Cancel and remove the original download. One that was still waiting in a peer's queue needs a
+                // moment to end; without that the replacement would run next to it and the file could arrive twice.
+                if (Transfers.Downloads.TryCancel(originalGuid) && !await WaitUntilEndedAsync(originalGuid, CancelSettleTimeout, cancellationToken))
+                {
+                    // the original is cancelled already: leaving it there would lose the download, as nothing retries a
+                    // cancelled one. The replacement follows as soon as the original has ended.
+                    Log.Warning("Cancelled download {Id} has not ended yet; its replacement follows once it has", originalGuid);
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            if (await WaitUntilEndedAsync(originalGuid, CancelFollowUpTimeout, CancellationToken.None))
+                            {
+                                await CompleteReplacementAsync(originalGuid, original, request, CancellationToken.None);
+                            }
+                            else
+                            {
+                                Log.Error("Cancelled download {Id} did not end within {Minutes} minutes; no replacement was enqueued", originalGuid, CancelFollowUpTimeout.TotalMinutes);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error("Error completing replacement of {Id}: {Exception}", originalGuid, LoggingSanitizer.SanitizeExternalIdentifier(ex.ToString()));
+                        }
+                    });
+                    return false;
+                }
+
+                return await CompleteReplacementAsync(originalGuid, original, request, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Error replacing download: {Exception}", LoggingSanitizer.SanitizeExternalIdentifier(ex.ToString()));
+                return false;
+            }
+        }
+
+        private async Task<bool> CompleteReplacementAsync(Guid originalGuid, SlskdTransfer? original, ReplaceDownloadRequest request, CancellationToken cancellationToken)
+        {
+            try
+            {
                 Transfers.Downloads.Remove(originalGuid);
 
                 if (original != default && TransfersHub != null)
@@ -709,6 +954,7 @@ namespace slskd.Transfers.AutoReplace
                             Username = download.Username,
                             Filename = download.Filename,
                             Size = download.Size,
+                            Length = download.Length,
                             Threshold = request.Threshold,
                         },
                         cancellationToken);
@@ -722,7 +968,13 @@ namespace slskd.Transfers.AutoReplace
                         break;
                     }
 
-                    RecordAutoReplaceAttempt(download);
+                    if (!RecordAutoReplaceAttempt(download))
+                    {
+                        detail.Error = "The download changed state during the cycle; left alone";
+                        result.Skipped++;
+                        result.Details.Add(detail);
+                        continue;
+                    }
 
                     // Find the best candidate within threshold
                     var bestCandidate = alternatives
@@ -795,10 +1047,26 @@ namespace slskd.Transfers.AutoReplace
             return result;
         }
 
-        private void RecordAutoReplaceAttempt(SlskdTransfer download)
+        /// <summary>
+        ///     Counts a replacement search on the download's current row, not on the snapshot the cycle started with:
+        ///     writing the minutes-old snapshot back would undo what happened since (a download that came in would be
+        ///     queued again, with its file name gone).
+        /// </summary>
+        /// <returns>False when the download has moved on since the snapshot; it is then left alone.</returns>
+        private bool RecordAutoReplaceAttempt(SlskdTransfer download)
         {
-            download.AutoReplaceAttempts++;
-            Transfers.Downloads.Update(download);
+            // ponytail: read-then-write of the fresh row leaves a window of milliseconds instead of minutes; a
+            // column-only update needs a new IDownloadService method if that window ever matters.
+            var current = Transfers.Downloads.Find(t => t.Id == download.Id);
+            if (current == default || current.State != download.State)
+            {
+                return false;
+            }
+
+            current.AutoReplaceAttempts = Math.Max(current.AutoReplaceAttempts, download.AutoReplaceAttempts) + 1;
+            Transfers.Downloads.Update(current);
+            download.AutoReplaceAttempts = current.AutoReplaceAttempts;
+            return true;
         }
 
         /// <summary>

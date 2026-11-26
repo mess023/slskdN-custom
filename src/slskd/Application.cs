@@ -107,7 +107,8 @@ namespace slskd
         /// </summary>
         public const string BlacklistedGroup = "blacklisted";
 
-        private static readonly string ApplicationShutdownTransferExceptionMessage = "Application shut down";
+        // internal: auto-replace reads it to tell an attempt cut short by a restart from a source that failed
+        internal static readonly string ApplicationShutdownTransferExceptionMessage = "Application shut down";
         private static readonly TimeSpan QueuedUploadLimitSnapshotLifetime = TimeSpan.FromSeconds(2);
         private static readonly Regex HumanChallengeDirectQuestionRegex = new(
             @"\b(are|r)\s+(u|you)\s+(a\s+)?(human|person|real|bot|robot|automated|automation)\b|\b(are|r)\s+(u|you)\s+(using|running)\s+(an?\s+)?(automated\s+)?(client|script|bot|robot)\b|\b(u|you)\s+(human|real|bot)\s*\??\b|\b(bot|human)\s*\?\s*$",

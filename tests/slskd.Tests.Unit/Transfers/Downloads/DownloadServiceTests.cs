@@ -32,7 +32,7 @@ using Soulseek;
 using Xunit;
 
 [Collection(StaticEventCollection.Name)]
-public class DownloadServiceTests
+public partial class DownloadServiceTests
 {
     private static readonly string TestDirectoryRoot = System.IO.Path.Combine(
         System.IO.Path.GetTempPath(),

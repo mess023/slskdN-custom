@@ -98,6 +98,7 @@
 #      attempts: 1
 #      delay: 5000
 #      max_delay: 60000
+#    per_user_batch_size: 50 # downloads sent to one peer at a time; the rest of a large folder waits locally (0 = no limit)
 #    auto_retry:
 #      enabled: true # retry failed downloads conservatively; disable if you only want manual retries
 #      retry_delay_seconds: 1800 # wait this long after a failed transfer before retrying it
@@ -172,6 +173,7 @@
 #  interval_seconds: 300
 #  size_threshold_percent: 0 # exact-size alternatives; raise this to allow a difference
 #  max_retries: 3 # replacement attempts per download request; 0 = unlimited
+#  queue_timeout_hours: 12 # look for another source after this long in a peer's queue; 0 = never
 #player:
 #  external_visualizer:
 #    enabled: false # opt in only; launches on the slskdN host, not the browser device
@@ -227,6 +229,8 @@
 #  interval_seconds: 3600    # delay between full wishlist scan cycles (min 300)
 #  auto_download: false      # global default; per-item autoDownload overrides this
 #  max_results: 100
+#  empty_result_retry_hours: 24 # an item whose last search found nothing is searched again after this long (0 = every cycle)
+#  skip_owned: true          # switch a track item off without searching when a lossless copy is already shared locally
 #filters:
 #  search:
 #    request:

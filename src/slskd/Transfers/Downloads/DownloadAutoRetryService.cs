@@ -180,6 +180,9 @@ namespace slskd.Transfers.Downloads
                             Filename = target.Filename,
                             Size = target.Size,
                             RequestId = target.Source.RequestId,
+
+                            // keeps the request's replacement budget across a restart instead of handing out a new one
+                            AutoReplaceAttempts = target.Source.AutoReplaceAttempts,
                         })
                         .ToList();
                     await downloadService.EnqueueAsync(username, files, ct);
@@ -249,6 +252,7 @@ namespace slskd.Transfers.Downloads
                         Username = failed.Username,
                         Filename = failed.Filename,
                         Size = failed.Size,
+                        Length = failed.Length,
                         Threshold = opts.AlternateSourceSizeTolerancePercent,
                     },
                     cancellationToken).ConfigureAwait(false);

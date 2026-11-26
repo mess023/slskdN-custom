@@ -82,7 +82,8 @@ namespace slskd
                 .Intersect(injectableTypes, StringComparer.InvariantCultureIgnoreCase)
                 .Any();
 
-            var isApiRoute = context.Request.Path.ToString().StartsWith("/api");
+            // Swagger UI is its own page with relative links; the <base> tag injected for the web UI would point them at the site root
+            var isApiRoute = context.Request.Path.ToString().StartsWith("/api") || context.Request.Path.StartsWithSegments("/swagger");
             var isGET = context.Request.Method == "GET";
 
             if (!isApiRoute && isGET && isRewriteableType)

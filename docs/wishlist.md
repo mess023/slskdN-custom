@@ -19,9 +19,23 @@ Each wishlist item has the following properties:
 
 When auto-download is enabled:
 
-- **Default (Max Downloads blank)**: The item is disabled after the first successful download. This is "one-shot" behavior — useful for finding a specific album.
-- **Max Downloads set (e.g., 5)**: The item stays enabled until the total download count reaches that number. Useful for multi-part releases where each search finds one piece.
+- **Default (Max Downloads blank)**: The item is disabled after the first successful download. This is "one-shot" behavior — useful for finding a specific track.
+- **Max Downloads set (e.g., 5)**: The item stays enabled until that many downloads have succeeded. Useful for multi-part releases where each search finds one piece.
 - **Album or discography mode**: The item is disabled after its one complete folder was queued (see below).
+
+A track item (neither album nor discography mode) counts downloads that have **succeeded**, not downloads that
+were queued:
+
+- While its download is under way the item stays enabled but is not searched, and "search now" does not queue a
+  second copy.
+- When the download has come in, the item is disabled at the next scheduler cycle.
+- When the download fails and nothing has been running for a while, the download request is closed as failed and
+  the item searches again for another source. "A while" is 30 minutes, or twice
+  `auto_retry.retry_delay_seconds + auto_retry.check_interval_seconds` when that is longer, so auto-retry gets its
+  turn first.
+
+An item that was disabled by an older version after a download that never arrived is not picked up by itself:
+enable it again and it follows the rules above.
 
 ## Album and Discography Mode
 
@@ -136,6 +150,44 @@ wishlist:
 ```
 
 Environment variables: `WISHLIST_FILTER`, `WISHLIST_MAX_DOWNLOADS`.
+
+### Searching less for what is not there, and not for what you already have
+
+```yaml
+wishlist:
+  empty_result_retry_hours: 24 # an item whose last search found nothing usable is searched again after this long; 0 = every cycle
+  skip_owned: true # switch a track item off without searching when a lossless copy is already shared locally
+```
+
+Environment variables: `WISHLIST_EMPTY_RESULT_RETRY_HOURS`, `WISHLIST_SKIP_OWNED`.
+
+`empty_result_retry_hours` applies to an item whose last background search ended with zero visible hits (nothing
+found, or everything filtered out). It is then left alone for that long instead of being searched every cycle.
+"Search now" is never delayed, an edited search text or filter is searched at the next cycle, a search that ended
+in an error does not start the wait, and items owned by a discography or label-crate job keep the job's own
+schedule.
+
+`skip_owned` looks in the local share index before a track item is searched. The item is switched off, and nothing
+is searched or downloaded, when a shared file meets all of these:
+
+- it is lossless: `.flac`, `.wav`, `.aiff`, `.aif`, `.alac`, `.ape` or `.wv` (an `.mp3` never counts, and neither
+  does `.m4a`, which may be lossy);
+- no folder on its path has "incomplete" or "downloading" in its name, and it is not inside the configured
+  incomplete directory;
+- its own file name, not a folder name, contains every word of the search text as a whole word;
+- its file name names no other version than the search text asks for: `(Live)`, `(Remix)`, `(Radio Edit)`,
+  `(Acoustic)`, `(Instrumental)` and the like only count when the search text contains that word too. The same
+  check applies to the real path on disk, not only to the shared name.
+
+Every doubt counts as "not owned", because a wrong match would keep the track from ever being downloaded: a search
+text of one word, or one with an exclusion (`-live`), `OR` or a quoted phrase, is never matched this way. The share
+index is as fresh as the last share scan. Album and discography items are not checked.
+
+Because the share index lags behind, `skip_owned` also looks at the downloads that have already succeeded for
+another request: another wishlist item or a manual download. The same rules apply to the downloaded file's name and
+folder, and the file must still be on disk where it was saved. This is what stops the second of two items with
+nearly the same search text ("David Guetta Chris Willis Love Is Gone" and "David Guetta Love Is Gone") from
+fetching the same track again. An item's own earlier downloads are left to its download limit.
 
 `minbr:<kbps>` (also accepted as `minbitrate:<kbps>`) checks the bitrate
 reported in search-result metadata. A value of `minbr:320` rejects a 128-kbps

@@ -380,6 +380,7 @@ A change to slot limits requires an application restart to take effect, while sp
 | `--download-retry-attempts` | `SLSKD_DOWNLOAD_RETRY_ATTEMPTS` | Maximum direct download attempts (1–20) |
 | `--download-retry-delay` | `SLSKD_DOWNLOAD_RETRY_DELAY` | Initial delay between direct download attempts, in milliseconds |
 | `--download-retry-max-delay` | `SLSKD_DOWNLOAD_RETRY_MAX_DELAY` | Maximum delay between direct download attempts, in milliseconds |
+| `--download-per-user-batch-size` | `SLSKD_DOWNLOAD_PER_USER_BATCH_SIZE` | Downloads sent to one peer at a time; the rest wait locally (default 50, `0` = no limit) |
 
 #### **YAML**
 ```yaml
@@ -404,6 +405,7 @@ transfers:
       attempts: 1
       delay: 5000 # milliseconds
       max_delay: 60000 # milliseconds
+    per_user_batch_size: 50 # downloads sent to one peer at a time; 0 = no limit
     auto_retry:
       enabled: true
       retry_delay_seconds: 1800
@@ -429,6 +431,9 @@ metadata, collision handling, and directory permissions.
 Download auto-retry is enabled by default, and `max_attempts: 5` bounds retry
 churn per persisted download request across process restarts. Existing legacy
 transfers without a request identity fall back to the process-lifetime guard.
+Attempts that ended because the application restarted, or because the peer's
+queue was full (`Too many files`, `Too many megabytes`), do not count towards
+`max_attempts`: neither says anything about the source.
 Set `max_attempts: 0` only when you explicitly want unlimited automatic retries. The loop is
 intentionally conservative for Soulseek network health: retries are delayed
 after a failure, scans are bounded globally, and each scan only contacts a small
@@ -440,6 +445,28 @@ peer. Mesh/swarm retry policies can be more aggressive because those paths use
 slskdN-controlled transport budgets; direct Soulseek retry should stay
 respectful of remote client queue, file, and megabyte limits.
 
+A retry or replacement only continues a download request that is still open and
+has no attempt running. Once a request has succeeded, the earlier failed
+attempts behind it are never retried again, also not after a restart or after
+old rows have been pruned. A new attempt hides the earlier failed attempts of
+its request, so a request has one current attempt at a time.
+
+#### Large folders: one batch per peer
+
+`per_user_batch_size` (default 50) is the number of downloads sent to one peer
+at a time. The rest of a large album or discography stays `Queued, Locally` and
+follows, in order, as earlier files finish. This keeps a folder below the queue
+limit most clients apply per user; a peer that accepts 100 files refuses the
+rest of a 363-file discography with `Too many files` when everything is sent at
+once.
+
+A peer with a lower limit still refuses a file with `Too many files` or
+`Too many megabytes`. That refusal is not final: the batch size for that peer
+drops to the number of files it did accept (until the next restart), and the
+refused file is queued again behind them under the same download request. Only
+when nothing else is waiting at that peer does the refusal stand, and
+auto-replace takes over.
+
 #### Auto-replace stuck downloads
 
 ```yaml
@@ -447,6 +474,7 @@ auto_replace:
   interval_seconds: 300
   size_threshold_percent: 0 # exact-size alternatives; raise this to allow a difference
   max_retries: 3 # persisted replacement attempts per download request; 0 = unlimited
+  queue_timeout_hours: 12 # look for another source after this long in a peer's queue; 0 = never
 ```
 
 Auto-replace is a separate background feature from download auto-retry. It
@@ -455,6 +483,32 @@ then preserves the stable download-request identity when it swaps sources. The
 retry budget is persisted with the transfer history, and failed rows remain
 available for manual review. The legacy `transfers.download.auto_replace_*`
 aliases remain accepted for existing configurations.
+
+A download that keeps waiting in a peer's queue (`Queued, Remotely`) for
+`queue_timeout_hours` is treated as stuck as well. The wait is counted from the
+moment the request first stood in that peer's queue, across restarts: a restart
+ends the attempt and auto-retry queues a new one, which would otherwise start
+the clock again. Time spent waiting locally for a place in the batch of
+`per_user_batch_size` does not count, and a peer that is sending us another
+file, or did so within the last hour, is left alone: it is working through our
+queue. The queued download is only cancelled when an alternative is
+found; without one it keeps its place in the queue. Each search spent on a
+download buys it one more timeout period, so the `max_retries` searches are
+spread over time. Attempts that ended because the application restarted or
+because the peer's queue was full do not count towards `max_retries`.
+Environment variable: `SLSKD_AUTO_REPLACE_QUEUE_TIMEOUT_HOURS`.
+
+An alternative has the same format as the file it replaces, with a size within
+`size_threshold_percent`. When no such source exists, another lossless format
+is the next best thing: a FLAC for a WAV or AIFF that cannot be had, or the
+other way round. A FLAC is roughly 30 to 85 percent of the size of its WAV, so
+the size threshold cannot be used there. The playing time decides instead: it
+has to match within 5 seconds. When the playing time of either file is unknown,
+the size has to fit that 30 to 85 percent band. WAV and AIFF, and FLAC, ALAC,
+APE and WavPack among themselves, have comparable sizes and keep the size
+threshold. A lossy file never replaces a lossless one, nor the other way round;
+`.m4a` is treated as lossy because it may be. The file name still has to
+contain every identifying word of the original.
 
 ## Global Upload Limits
 

@@ -124,6 +124,32 @@ public class OptionsControllerTests
     }
 
     [Fact]
+    public void Current_RedactsAcoustIdClientId()
+    {
+        // AcoustID calls it a client id, but it is the API key: a read-only API key must not be able to read it.
+        const string clientId = "EXAMPLE_ACOUSTID_CLIENT_ID";
+        var options = new slskd.Options
+        {
+            Integration = new slskd.Options.IntegrationOptions
+            {
+                AcoustId = new slskd.Options.IntegrationOptions.AcoustIdOptions
+                {
+                    Enabled = true,
+                    ClientId = clientId,
+                },
+            },
+        };
+        var controller = CreateController(options);
+
+        var result = Assert.IsType<OkObjectResult>(controller.Current());
+        var redacted = Assert.IsType<slskd.Options>(result.Value);
+
+        Assert.Equal("*****", redacted.Integration.AcoustId.ClientId);
+        Assert.True(redacted.Integration.AcoustId.Enabled);
+        Assert.Equal(clientId, options.Integration.AcoustId.ClientId);
+    }
+
+    [Fact]
     public void ApplyOverlay_WithNullBody_ReturnsBadRequest()
     {
         var controller = CreateController();

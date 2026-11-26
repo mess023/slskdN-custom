@@ -1440,6 +1440,17 @@ namespace slskd
                 public bool CostBasedScheduling { get; init; } = true;
 
                 /// <summary>
+                ///     Gets the number of downloads sent to one peer at a time. The rest of a large folder or
+                ///     discography waits locally and follows as earlier files finish, so the peer's queue limit
+                ///     ("Too many files") is not hit. 0 sends everything at once.
+                /// </summary>
+                [Argument(default, "download-per-user-batch-size")]
+                [EnvironmentVariable("DOWNLOAD_PER_USER_BATCH_SIZE")]
+                [Description("downloads sent to one peer at a time; the rest wait locally (0 = no limit)")]
+                [Range(0, 10000)]
+                public int PerUserBatchSize { get; init; } = 50;
+
+                /// <summary>
                 ///     Gets options for automatically re-queuing failed downloads.
                 /// </summary>
                 [Validate]
@@ -2360,6 +2371,25 @@ namespace slskd
             [Description("maximum files auto-downloaded per wishlist item (empty = item decides; 1 = one file, never a folder)")]
             [Range(1, 50)]
             public int? MaxDownloads { get; init; } = null;
+
+            /// <summary>
+            ///     Gets the number of hours before an item whose last search found nothing usable is searched again.
+            ///     0 searches such items every cycle. "Search now" and job-owned items are not delayed.
+            /// </summary>
+            [Argument(default, "wishlist-empty-result-retry-hours")]
+            [EnvironmentVariable("WISHLIST_EMPTY_RESULT_RETRY_HOURS")]
+            [Description("hours before a wishlist item without results is searched again (0 = every cycle)")]
+            [Range(0, 8760)]
+            public int EmptyResultRetryHours { get; init; } = 24;
+
+            /// <summary>
+            ///     Gets a value indicating whether a track item is switched off without searching when a lossless
+            ///     file whose name contains every word of the search text is already in the local shares.
+            /// </summary>
+            [Argument(default, "wishlist-skip-owned")]
+            [EnvironmentVariable("WISHLIST_SKIP_OWNED")]
+            [Description("switch a track item off without searching when a lossless copy is already shared locally")]
+            public bool SkipOwned { get; init; } = true;
         }
 
         /// <summary>
@@ -2393,6 +2423,16 @@ namespace slskd
             [Description("maximum retry attempts before giving up on a download (0 = unlimited)")]
             [Range(0, 100)]
             public int MaxRetries { get; init; } = 3;
+
+            /// <summary>
+            ///     Gets the number of hours a download may wait in a peer's queue before an alternative source is
+            ///     looked for. The download is only cancelled when a replacement is found. 0 never times out.
+            /// </summary>
+            [Argument(default, "auto-replace-queue-timeout-hours")]
+            [EnvironmentVariable("AUTO_REPLACE_QUEUE_TIMEOUT_HOURS")]
+            [Description("hours a download may wait in a peer's queue before an alternative source is looked for (0 = never)")]
+            [Range(0, 8760)]
+            public int QueueTimeoutHours { get; init; } = 12;
         }
 
         /// <summary>
@@ -5139,6 +5179,7 @@ namespace slskd
                 /// <summary>
                 ///     Gets the AcoustID API key (client identifier).
                 /// </summary>
+                [Secret]
                 public string ClientId { get; init; } = string.Empty;
 
                 /// <summary>

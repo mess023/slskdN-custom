@@ -296,6 +296,13 @@ namespace slskd.Transfers.Downloads
         private ConcurrentDictionary<Guid, CancellationTokenSource> CancellationTokens { get; } = new ConcurrentDictionary<Guid, CancellationTokenSource>();
         private ConcurrentDictionary<Guid, Task> ActiveDownloadTasks { get; } = new ConcurrentDictionary<Guid, Task>();
         private ConcurrentDictionary<Guid, Task> ActiveEnqueueTasks { get; } = new ConcurrentDictionary<Guid, Task>();
+
+        // ponytail: one lock for every request that gets a further attempt (retries and replacements, a few a minute);
+        // a lock per request id if that ever contends
+        private object RequestContinuationSync { get; } = new();
+
+        // one gate per peer downloaded from, kept for the process lifetime (a few fields each)
+        private ConcurrentDictionary<string, PeerBatchGate> BatchGates { get; } = new ConcurrentDictionary<string, PeerBatchGate>();
         private ISoulseekClient Client { get; }
         private IDbContextFactory<TransfersDbContext> ContextFactory { get; }
         private IFTPService FTP { get; }
@@ -620,6 +627,7 @@ namespace slskd.Transfers.Downloads
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         Guid transferId = Guid.NewGuid();
+                        var holdsContinuationLock = false;
 
                         try
                         {
@@ -666,6 +674,26 @@ namespace slskd.Transfers.Downloads
                             if (file.RequestId.HasValue)
                             {
                                 resolvedRequestId = file.RequestId.Value;
+
+                                /*
+                                    a retry or replacement continues an existing request. it may only do so while that
+                                    request is still open and has no attempt running: otherwise two retry paths, or a
+                                    retry of an old failure after a restart, download a file that is already in (or
+                                    already on its way in) a second time.
+
+                                    the per-user lock does not cover two peers: a retry at one and a replacement at
+                                    another could both pass the check. the lock is held until the attempt is saved
+                                    (no awaits in between) and released in the finally below.
+                                */
+                                Monitor.Enter(RequestContinuationSync, ref holdsContinuationLock);
+                                var blockedBy = GetRequestContinuationBlocker(context, resolvedRequestId);
+                                if (blockedBy is not null)
+                                {
+                                    Log.Information("Ignoring retry of {Filename} from {Username}; download request {RequestId} {Reason}",
+                                        LoggingSanitizer.SanitizeFilePath(file.Filename), LoggingSanitizer.SanitizeExternalIdentifier(username), resolvedRequestId, blockedBy);
+                                    failed.Add(file.Filename);
+                                    continue;
+                                }
                             }
                             else
                             {
@@ -684,9 +712,34 @@ namespace slskd.Transfers.Downloads
                                     }
                                 }
 
+                                // a wishlist item's download is counted for that item through its request. it must not
+                                // continue the request of another item (or of a manual download) for the same file, or
+                                // the item never sees its own download come in and keeps asking for it
+                                if (inheritFrom.HasValue && file.WishlistItemId.HasValue)
+                                {
+                                    var inheritedId = inheritFrom.Value;
+                                    var owner = context.DownloadRequests
+                                        .AsNoTracking()
+                                        .Where(request => request.Id == inheritedId)
+                                        .Select(request => request.WishlistItemId)
+                                        .FirstOrDefault();
+
+                                    if (owner != file.WishlistItemId)
+                                    {
+                                        inheritFrom = null;
+                                    }
+                                }
+
                                 if (inheritFrom.HasValue)
                                 {
                                     resolvedRequestId = inheritFrom.Value;
+
+                                    // the file was asked for again: reopen its request, or retries would skip the new attempt
+                                    context.DownloadRequests
+                                        .Where(request => request.Id == resolvedRequestId && request.State != DownloadRequestState.Active)
+                                        .ExecuteUpdate(setter => setter
+                                            .SetProperty(request => request.State, DownloadRequestState.Active)
+                                            .SetProperty(request => request.CompletedAt, (DateTime?)null));
                                 }
                                 else
                                 {
@@ -795,6 +848,16 @@ namespace slskd.Transfers.Downloads
                             */
                             context.SaveChanges();
 
+                            if (file.RequestId.HasValue)
+                            {
+                                // the new attempt replaces the earlier failed attempts of its request, whichever peer they
+                                // came from; left visible they would each be retried again, also after a restart
+                                context.Transfers
+                                    .Where(t => t.Direction == TransferDirection.Download && t.RequestId == resolvedRequestId && t.Id != transferId && !t.Removed)
+                                    .Where(t => (t.State & TransferStates.Completed) == TransferStates.Completed && (t.State & TransferStates.Succeeded) != TransferStates.Succeeded)
+                                    .ExecuteUpdate(setter => setter.SetProperty(t => t.Removed, true));
+                            }
+
                             Log.Debug("Scheduling Task for enqueue of {Filename} from {Username}",
                                 LoggingSanitizer.SanitizeFilePath(file.Filename), LoggingSanitizer.SanitizeExternalIdentifier(username));
 
@@ -803,9 +866,23 @@ namespace slskd.Transfers.Downloads
                                 transferId,
                                 ObserveDownloadEnqueueTaskAsync(Task.Run(async () =>
                             {
+                                // a large folder goes to the peer in parts: the record stays Queued, Locally here until the
+                                // peer has room, instead of everything being sent at once and refused as "Too many files"
+                                var batchGate = BatchGates.GetOrAdd(username, _ => new PeerBatchGate());
+                                await batchGate.EnterAsync(OptionsMonitor.CurrentValue.Global.Download.PerUserBatchSize, cts.Token);
+                                var downloadOwnsBatchPlace = false;
+
                                 Log.Debug("Awaiting download enqueue semaphore for {Filename} from {Username}",
                                     LoggingSanitizer.SanitizeFilePath(transfer.Filename), LoggingSanitizer.SanitizeExternalIdentifier(transfer.Username));
-                                await enqueueSemaphore.WaitAsync(cts.Token);
+                                try
+                                {
+                                    await enqueueSemaphore.WaitAsync(cts.Token);
+                                }
+                                catch
+                                {
+                                    batchGate.Exit();
+                                    throw;
+                                }
 
                                 try
                                 {
@@ -863,6 +940,14 @@ namespace slskd.Transfers.Downloads
                                             transferId,
                                             file.Filename,
                                             username));
+
+                                    // the place with this peer is held until the download itself ends, not just until it is queued
+                                    downloadOwnsBatchPlace = true;
+                                    _ = downloadTask.ContinueWith(
+                                        _ => ReleaseBatchPlace(batchGate, transferId, file, username),
+                                        CancellationToken.None,
+                                        TaskContinuationOptions.None,
+                                        TaskScheduler.Default);
 
                                     Log.Debug("Download Task status for {Filename} from {Username}: {Status}",
                                         LoggingSanitizer.SanitizeFilePath(file.Filename), LoggingSanitizer.SanitizeExternalIdentifier(username), downloadTask.Status);
@@ -934,6 +1019,11 @@ namespace slskd.Transfers.Downloads
                                 }
                                 finally
                                 {
+                                    if (!downloadOwnsBatchPlace)
+                                    {
+                                        batchGate.Exit();
+                                    }
+
                                     ReleaseSemaphore(enqueueSemaphore, "download enqueue", transfer.Filename, transfer.Username);
                                 }
                             }, cancellationToken: cts.Token),
@@ -976,6 +1066,13 @@ namespace slskd.Transfers.Downloads
                             }
 
                             continue;
+                        }
+                        finally
+                        {
+                            if (holdsContinuationLock)
+                            {
+                                Monitor.Exit(RequestContinuationSync);
+                            }
                         }
                     } // end foreach()
 
@@ -1143,15 +1240,33 @@ namespace slskd.Transfers.Downloads
                     Size = transfer.Size,
                     State = transfer.State,
                     EndedAt = transfer.EndedAt,
+                    AutoReplaceAttempts = transfer.AutoReplaceAttempts,
+                    Length = transfer.Length,
                 });
 
             var maxAttempts = OptionsMonitor.CurrentValue?.Global?.Download?.AutoRetry?.MaxAttempts ?? 0;
             if (maxAttempts > 0)
             {
+                // An attempt that a restart cut short, or that the peer put off because its queue was full, is not a
+                // failure of the source. Counted, a few restarts would use up the retries of every download that is
+                // still waiting its turn, which is most of a large folder sent in parts.
+                var shutdown = Application.ApplicationShutdownTransferExceptionMessage;
                 query = query.Where(transfer =>
                     !transfer.RequestId.HasValue ||
-                    context.Transfers.Count(attempt => attempt.RequestId == transfer.RequestId.Value) <= maxAttempts);
+                    context.Transfers.Count(attempt =>
+                        attempt.RequestId == transfer.RequestId.Value &&
+                        (attempt.Exception == null ||
+                            (attempt.Exception != shutdown &&
+                             !EF.Functions.Like(attempt.Exception, "%Too many files%") &&
+                             !EF.Functions.Like(attempt.Exception, "%Too many megabytes%")))) <= maxAttempts);
             }
+
+            // a failed attempt whose request has since succeeded, or was given up on, is finished business:
+            // retrying it would download the same file a second time
+            query = query.Where(transfer =>
+                !transfer.RequestId.HasValue ||
+                !context.DownloadRequests.Any(request =>
+                    request.Id == transfer.RequestId.Value && request.State != DownloadRequestState.Active));
 
             await foreach (var transfer in query.AsAsyncEnumerable().WithCancellation(cancellationToken))
             {
@@ -1529,6 +1644,86 @@ namespace slskd.Transfers.Downloads
                 download.Username == username &&
                 download.Filename == filename &&
                 !download.State.HasFlag(TransferStates.Completed)) ?? false;
+
+        /// <summary>
+        ///     Says why a new attempt may not be added to the specified request, or null when it may.
+        /// </summary>
+        private static string? GetRequestContinuationBlocker(TransfersDbContext context, Guid requestId)
+        {
+            // transfers from before requests existed have no request row; there is nothing to check for those
+            var state = context.DownloadRequests
+                .AsNoTracking()
+                .Where(request => request.Id == requestId)
+                .Select(request => (DownloadRequestState?)request.State)
+                .FirstOrDefault();
+
+            if (state.HasValue && state.Value != DownloadRequestState.Active)
+            {
+                return $"is already {state.Value.ToString().ToLowerInvariant()}";
+            }
+
+            var attemptRunning = context.Transfers
+                .AsNoTracking()
+                .Where(t => t.Direction == TransferDirection.Download && t.RequestId == requestId)
+                .Any(t => (t.State & TransferStates.Completed) != TransferStates.Completed);
+
+            return attemptRunning ? "already has an attempt running" : null;
+        }
+
+        /// <summary>
+        ///     True when the peer refused the download because its queue for us is full. That is "later", not "never".
+        /// </summary>
+        internal static bool IsQueueLimitRejection(Transfer transfer)
+            => transfer.State.HasFlag(TransferStates.Completed)
+                && !transfer.State.HasFlag(TransferStates.Succeeded)
+                && transfer.Exception is { } reason
+                && (reason.Contains("Too many files", StringComparison.OrdinalIgnoreCase)
+                    || reason.Contains("Too many megabytes", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        ///     Gives back a finished download's place with its peer. A download the peer refused because its queue is
+        ///     full is queued again behind the files the peer did accept, instead of ending there.
+        /// </summary>
+        private void ReleaseBatchPlace(PeerBatchGate gate, Guid transferId, DownloadEnqueueRequest file, string username)
+        {
+            Transfer? refused = null;
+            var accepted = 0;
+
+            try
+            {
+                if (!Application.IsShuttingDown && !_disposed)
+                {
+                    var finished = Find(t => t.Id == transferId);
+                    if (finished is not null && IsQueueLimitRejection(finished))
+                    {
+                        // nothing else with this peer means waiting cannot help; the refusal then stays final
+                        accepted = gate.ShrinkToAccepted();
+                        refused = accepted > 0 ? finished : null;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Debug("Could not inspect finished download {Id} for a queue-limit refusal: {Exception}",
+                    transferId, LoggingSanitizer.SanitizeExternalIdentifier(ex.ToString()));
+            }
+            finally
+            {
+                gate.Exit();
+            }
+
+            if (refused is null)
+            {
+                return;
+            }
+
+            Log.Information("{Username} refused {Filename} because its queue is full; it follows when one of the {Accepted} accepted file(s) finishes",
+                LoggingSanitizer.SanitizeExternalIdentifier(username), LoggingSanitizer.SanitizeFilePath(file.Filename), accepted);
+
+            _ = ObserveBackgroundTaskAsync(
+                EnqueueAsync(username, [file with { RequestId = refused.RequestId }]),
+                $"Failed to queue {file.Filename} from {username} again after a queue-limit refusal");
+        }
 
         private void CancelTrackedDownload(Guid transferId, string filename, string username, string reason)
         {

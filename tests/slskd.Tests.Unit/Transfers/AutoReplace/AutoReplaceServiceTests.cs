@@ -210,6 +210,9 @@ public class AutoReplaceServiceTests
             .Setup(service => service.List(It.IsAny<Expression<Func<SlskdTransfer, bool>>>(), true))
             .Returns(new List<SlskdTransfer> { currentAttempt });
         downloads
+            .Setup(service => service.Find(It.IsAny<Expression<Func<SlskdTransfer, bool>>>()))
+            .Returns(currentAttempt); // the attempt is counted on the current row
+        downloads
             .Setup(service => service.Update(It.IsAny<SlskdTransfer>()))
             .Callback<SlskdTransfer>(transfer => Assert.Equal(1, transfer.AutoReplaceAttempts));
 
@@ -536,6 +539,7 @@ public class AutoReplaceServiceTests
             AutoReplaceAttempts = 2,
             RequestId = Guid.NewGuid(),
             Username = "original",
+            State = TransferStates.Completed | TransferStates.TimedOut, // only a stuck download is replaced
         };
         var downloads = new Mock<IDownloadService>();
         downloads

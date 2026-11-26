@@ -25,6 +25,10 @@ public class WishlistControllerTests : IDisposable
     private readonly SqliteConnection _connection;
     private readonly WishlistDbContextFactory _contextFactory;
 
+    // The wishlist reads an item's download state from the transfers database before it auto-downloads.
+    private readonly SqliteConnection _transfersConnection;
+    private readonly TransfersDbContextFactory _transfersFactory;
+
     public WishlistControllerTests()
     {
         _connection = new SqliteConnection("Data Source=:memory:");
@@ -33,11 +37,24 @@ public class WishlistControllerTests : IDisposable
 
         using var context = _contextFactory.CreateDbContext();
         context.Database.EnsureCreated();
+
+        _transfersConnection = new SqliteConnection("Data Source=:memory:");
+        _transfersConnection.Open();
+        _transfersFactory = new TransfersDbContextFactory(_transfersConnection);
+        using var transfers = _transfersFactory.CreateDbContext();
+        transfers.Database.EnsureCreated();
     }
 
     public void Dispose()
     {
         _connection.Dispose();
+        _transfersConnection.Dispose();
+    }
+
+    private sealed class TransfersDbContextFactory(SqliteConnection connection) : IDbContextFactory<slskd.Transfers.TransfersDbContext>
+    {
+        public slskd.Transfers.TransfersDbContext CreateDbContext()
+            => new(new DbContextOptionsBuilder<slskd.Transfers.TransfersDbContext>().UseSqlite(connection).Options);
     }
 
     [Fact]
@@ -376,7 +393,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             Mock.Of<ISearchService>(),
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -523,7 +540,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -616,7 +633,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -662,7 +679,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -725,7 +742,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -742,7 +759,7 @@ public class WishlistControllerTests : IDisposable
     }
 
     [Fact]
-    public async Task RunSearch_WhenAutoDownloadEnqueuesFiles_DisablesWishlistItemAndCountsEnqueued()
+    public async Task RunSearch_WhenAutoDownloadEnqueuesFiles_KeepsTrackItemOnAndCountsEnqueued()
     {
         var itemId = Guid.NewGuid();
         await using (var context = _contextFactory.CreateDbContext())
@@ -788,7 +805,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -800,7 +817,9 @@ public class WishlistControllerTests : IDisposable
         await using var verifyContext = _contextFactory.CreateDbContext();
         var item = await verifyContext.WishlistItems.FindAsync(itemId);
         Assert.NotNull(item);
-        Assert.False(item.Enabled);
+
+        // Queued is not downloaded: a track item is switched off once a download has succeeded (WishlistDownloadLifecycleTests).
+        Assert.True(item.Enabled);
         Assert.Equal(2, item.TotalDownloadCount);
         downloadService.Verify(service => service.EnqueueAsync(
             "alice",
@@ -856,7 +875,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -921,7 +940,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -978,7 +997,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -1072,7 +1091,7 @@ public class WishlistControllerTests : IDisposable
         };
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(options),
@@ -1086,7 +1105,7 @@ public class WishlistControllerTests : IDisposable
         await using var verifyContext = _contextFactory.CreateDbContext();
         var item = await verifyContext.WishlistItems.FindAsync(itemId);
         Assert.NotNull(item);
-        Assert.False(item.Enabled);
+        Assert.True(item.Enabled); // stays on until the download has succeeded
         Assert.Equal(1, item.TotalDownloadCount);
         Assert.Equal(1, item.LastFilteredOutHitCount);
     }
@@ -1298,7 +1317,7 @@ public class WishlistControllerTests : IDisposable
             });
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options { Wishlist = wishlistOptions }),
@@ -1353,7 +1372,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -1365,7 +1384,7 @@ public class WishlistControllerTests : IDisposable
         await using var verifyContext = _contextFactory.CreateDbContext();
         var item = await verifyContext.WishlistItems.FindAsync(itemId);
         Assert.NotNull(item);
-        Assert.False(item.Enabled);
+        Assert.True(item.Enabled); // one file is queued; the item is switched off when it has come in
         Assert.Equal(1, item.TotalDownloadCount);
         downloadService.Verify(service => service.EnqueueAsync(
             "alice",
@@ -1454,7 +1473,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
@@ -1539,7 +1558,7 @@ public class WishlistControllerTests : IDisposable
 
         var service = new WishlistService(
             _contextFactory,
-            Mock.Of<IDbContextFactory<slskd.Transfers.TransfersDbContext>>(),
+            _transfersFactory,
             searchService.Object,
             Mock.Of<ISoulseekClient>(),
             new TestOptionsMonitor<slskd.Options>(new slskd.Options()),

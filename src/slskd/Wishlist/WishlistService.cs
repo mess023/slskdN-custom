@@ -118,6 +118,12 @@ namespace slskd.Wishlist
         private const int WishlistInsertBatchSize = 40;
         private const int MaximumAutomaticDownloadsPerSearch = 50;
 
+        /// <summary>
+        ///     The least a track item keeps waiting for its download after the last attempt ended with nothing
+        ///     running. After the settle time the download is given up on and the item searches again.
+        /// </summary>
+        internal static readonly TimeSpan MinimumDownloadSettleTime = TimeSpan.FromMinutes(30);
+
         // Items whose search is running now; the background cycle, "search now" and automations all go through ExecuteWishlistSearchAsync.
         private readonly ConcurrentDictionary<Guid, byte> searchesInFlight = new();
 
@@ -129,7 +135,8 @@ namespace slskd.Wishlist
             IOptionsMonitor<slskd.Options> optionsMonitor,
             ISourceRankingService rankingService,
             IDownloadService downloadService,
-            IUserBlockService? userBlockService = null)
+            IUserBlockService? userBlockService = null,
+            slskd.Shares.IShareService? shareService = null)
         {
             ContextFactory = contextFactory;
             TransfersContextFactory = transfersContextFactory;
@@ -139,6 +146,7 @@ namespace slskd.Wishlist
             RankingService = rankingService;
             DownloadService = downloadService;
             UserBlockService = userBlockService;
+            ShareService = shareService;
         }
 
         private IDbContextFactory<WishlistDbContext> ContextFactory { get; }
@@ -154,6 +162,7 @@ namespace slskd.Wishlist
         private ISourceRankingService RankingService { get; }
         private IDownloadService DownloadService { get; }
         private IUserBlockService? UserBlockService { get; }
+        private slskd.Shares.IShareService? ShareService { get; }
         private ILogger Log { get; } = Serilog.Log.ForContext<WishlistService>();
 
         /// <inheritdoc/>
@@ -236,6 +245,13 @@ namespace slskd.Wishlist
             if (existing == null)
             {
                 throw new NotFoundException($"Wishlist item {item.Id} not found");
+            }
+
+            // A changed search has not been run yet: forget the old run, so the wait after an empty result does not apply to it.
+            if (!string.Equals(existing.SearchText, item.SearchText, StringComparison.Ordinal) ||
+                !string.Equals(existing.Filter, item.Filter, StringComparison.Ordinal))
+            {
+                existing.LastSearchedAt = null;
             }
 
             existing.SearchText = item.SearchText;
@@ -780,6 +796,11 @@ namespace slskd.Wishlist
                         continue;
                     }
 
+                    if (!await ShouldSearchInCycleAsync(item, context, cancellationToken))
+                    {
+                        continue;
+                    }
+
                     await ExecuteWishlistSearchAsync(item, context, cancellationToken);
 
                     // Small delay between searches to avoid hammering the network
@@ -804,6 +825,342 @@ namespace slskd.Wishlist
                 {
                     Log.Warning(ex, "Error executing wishlist search for {Id}: {Message}", item.Id, ex.Message);
                 }
+            }
+        }
+
+        /// <summary>
+        ///     Number of track-mode downloads an item has had (<paramref name="Succeeded"/>) and still has under way
+        ///     (<paramref name="Pending"/>), read from the download requests it created.
+        /// </summary>
+        internal readonly record struct TrackDownloadState(int Succeeded, int Pending);
+
+        /// <summary>
+        ///     True while an item whose last search found nothing usable has to wait for its next background search.
+        ///     Job-owned items keep their own schedule: the job gives up after a fixed number of searches.
+        /// </summary>
+        internal static bool IsWaitingAfterEmptySearch(WishlistItem item, int retryHours, DateTime now)
+            => retryHours > 0
+                && item.JobId == null
+                && item.LastSearchedAt.HasValue
+                && item.LastMatchCount == 0
+                && now - item.LastSearchedAt.Value < TimeSpan.FromHours(retryHours);
+
+        /// <summary>
+        ///     How many more files a track item may queue now, given how many it already has or has under way.
+        ///     Without a limit of its own an item queues one search's worth, once.
+        /// </summary>
+        internal static int RemainingTrackDownloads(int? itemLimit, int globalLimit, int used)
+            => itemLimit.HasValue
+                ? Math.Min(itemLimit.Value, globalLimit) - used
+                : used > 0 ? 0 : globalLimit;
+
+        /// <summary>
+        ///     The number of successful downloads after which a track item is done: its own limit (one when unset),
+        ///     capped by wishlist.max_downloads.
+        /// </summary>
+        private int TrackDownloadLimit(WishlistItem item) => Math.Min(item.MaxDownloads ?? 1, GlobalMaxDownloads);
+
+        /// <summary>
+        ///     Decides, without using the network, whether the background cycle searches this item now. A track item
+        ///     whose track is already in (shared locally, or downloaded) is switched off here.
+        /// </summary>
+        internal async Task<bool> ShouldSearchInCycleAsync(WishlistItem item, WishlistDbContext context, CancellationToken cancellationToken)
+        {
+            var options = OptionsMonitor.CurrentValue.Wishlist;
+
+            if (item.SearchMode == "track")
+            {
+                if (options.SkipOwned && await FindOwnedCopyAsync(item, cancellationToken) is { } owned)
+                {
+                    item.Enabled = false;
+                    await context.SaveChangesAsync(cancellationToken);
+                    Log.Information("Wishlist item {Id} ({SearchText}) switched off without searching: already owned as {Filename}", item.Id, item.SearchText, owned);
+                    return false;
+                }
+
+                if (item.AutoDownload)
+                {
+                    var downloads = await GetTrackDownloadStateAsync(item.Id, cancellationToken);
+                    if (downloads.Succeeded >= TrackDownloadLimit(item))
+                    {
+                        item.Enabled = false;
+                        await context.SaveChangesAsync(cancellationToken);
+                        Log.Information("Wishlist item {Id} ({SearchText}) switched off: {Count} download(s) succeeded", item.Id, item.SearchText, downloads.Succeeded);
+                        return false;
+                    }
+
+                    if (downloads.Pending > 0)
+                    {
+                        Log.Debug("Skipped wishlist search for {Id} ({SearchText}): its download is still under way", item.Id, item.SearchText);
+                        return false;
+                    }
+                }
+            }
+
+            if (IsWaitingAfterEmptySearch(item, options.EmptyResultRetryHours, DateTime.UtcNow) && !await LastSearchFailedAsync(item))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        ///     True when the item's last search ended in an error or was cancelled. Such a search says nothing about
+        ///     whether results exist, so it does not start the wait that follows an empty result.
+        /// </summary>
+        private async Task<bool> LastSearchFailedAsync(WishlistItem item)
+        {
+            if (!item.LastSearchId.HasValue)
+            {
+                return false;
+            }
+
+            var lastSearchId = item.LastSearchId.Value;
+            var last = await SearchService.FindAsync(search => search.Id == lastSearchId, includeResponses: false);
+            return last != null && (last.State.HasFlag(SearchStates.Errored) || last.State.HasFlag(SearchStates.Cancelled));
+        }
+
+        /// <summary>
+        ///     Looks for a finished lossless copy of a track item's track: first in the local shares, then among the
+        ///     downloads that have come in since (the share index is only as fresh as the last scan).
+        /// </summary>
+        /// <returns>The file's name, or null when there is none (or when in doubt).</returns>
+        private async Task<string?> FindOwnedCopyAsync(WishlistItem item, CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (ShareService != null)
+                {
+                    var files = await ShareService.SearchLocalAsync(new SearchQuery(item.SoulseekSearchText)).ConfigureAwait(false);
+                    foreach (var file in files)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        if (!WishlistOwnership.IsOwnedCopy(item.SoulseekSearchText, file.Filename))
+                        {
+                            continue;
+                        }
+
+                        // The shared name hides the folders above the share root and may be an alias: the rule on
+                        // folders for unfinished downloads is applied to the real path as well.
+                        var localFilename = (await ShareService.ResolveFileAsync(file.Filename).ConfigureAwait(false)).Filename;
+                        if (!IsInIncompleteDirectory(localFilename) &&
+                            !WishlistOwnership.IsInUnfinishedFolder(localFilename.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)))
+                        {
+                            return file.Filename;
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Not being able to tell means "not owned": the item is searched as usual.
+                Log.Debug(ex, "Could not check the shares for an owned copy of {SearchText}: {Message}", item.SearchText, ex.Message);
+            }
+
+            return await FindDownloadedCopyAsync(item, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        ///     Looks among the downloads that succeeded for another request (another wishlist item with nearly the
+        ///     same search text, or a manual download) for a lossless file that is still on disk and whose name
+        ///     contains every word of this item's search text. Without this the second of two such items fetches
+        ///     the same track once more.
+        /// </summary>
+        private async Task<string?> FindDownloadedCopyAsync(WishlistItem item, CancellationToken cancellationToken)
+        {
+            // any word narrows the query; all of them are checked afterwards. SQLite's LIKE ignores case for ASCII only.
+            var words = WishlistOwnership.Words(item.SoulseekSearchText);
+            var word = words.Where(w => w.All(char.IsAscii)).OrderByDescending(w => w.Length).FirstOrDefault();
+            if (word == null || word.Length < 3)
+            {
+                return null;
+            }
+
+            try
+            {
+                await using var context = TransfersContextFactory.CreateDbContext();
+
+                var itemId = item.Id;
+                var downloaded = await context.Transfers
+                    .AsNoTracking()
+                    .Where(t => t.Direction == TransferDirection.Download)
+                    .Where(t => (t.State & TransferStates.Succeeded) == TransferStates.Succeeded)
+                    .Where(t => t.LocalFilename != null && EF.Functions.Like(t.LocalFilename, $"%{word}%"))
+                    .Where(t => !context.DownloadRequests.Any(request => request.Id == t.RequestId && request.WishlistItemId == itemId))
+                    .Select(t => t.LocalFilename!)
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                return downloaded.FirstOrDefault(localFilename =>
+                    WishlistOwnership.IsOwnedCopy(item.SoulseekSearchText, localFilename) &&
+                    !IsInIncompleteDirectory(localFilename) &&
+                    System.IO.File.Exists(localFilename));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not check earlier downloads for a copy of {SearchText}: {Message}", item.SearchText, ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        ///     True when a local file lies in the configured incomplete directory, whatever that directory is called.
+        ///     <see cref="WishlistOwnership"/> already rejects folders named after unfinished downloads; this covers
+        ///     an incomplete directory with another name.
+        /// </summary>
+        private bool IsInIncompleteDirectory(string localFilename)
+        {
+            var incomplete = OptionsMonitor.CurrentValue.Directories.Incomplete;
+            if (string.IsNullOrWhiteSpace(incomplete))
+            {
+                return false;
+            }
+
+            var root = Path.GetFullPath(incomplete).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return Path.GetFullPath(localFilename).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        ///     How long a failed download is left to the automatic retries before the item gives up on it: at least
+        ///     <see cref="MinimumDownloadSettleTime"/>, and long enough for auto-retry to have had two turns (it waits
+        ///     retry_delay_seconds after a failure and scans every check_interval_seconds).
+        /// </summary>
+        private TimeSpan DownloadSettleTime()
+        {
+            var autoRetry = OptionsMonitor.CurrentValue.Global.Download.AutoRetry;
+            var retryWindow = autoRetry.Enabled
+                ? TimeSpan.FromSeconds(2L * (autoRetry.RetryDelaySeconds + autoRetry.CheckIntervalSeconds))
+                : TimeSpan.Zero;
+
+            return retryWindow > MinimumDownloadSettleTime ? retryWindow : MinimumDownloadSettleTime;
+        }
+
+        /// <summary>
+        ///     Reads how a track item's downloads stand. A download with nothing running whose last attempt ended
+        ///     longer ago than <see cref="DownloadSettleTime"/> is given up on: its request is closed as failed,
+        ///     which also stops the automatic retries for it, and the item is free to search again.
+        /// </summary>
+        private async Task<TrackDownloadState> GetTrackDownloadStateAsync(Guid itemId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await using var context = TransfersContextFactory.CreateDbContext();
+
+                var requests = await context.DownloadRequests
+                    .AsNoTracking()
+                    .Where(request => request.WishlistItemId == itemId)
+                    .Select(request => new { request.Id, request.State, request.CreatedAt })
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                var succeeded = requests.Count(request => request.State == DownloadRequestState.Completed);
+                var open = requests.Where(request => request.State == DownloadRequestState.Active).ToList();
+                if (open.Count == 0)
+                {
+                    return new TrackDownloadState(succeeded, 0);
+                }
+
+                var openIds = open.Select(request => request.Id).ToList();
+                var attempts = (await context.Transfers
+                    .AsNoTracking()
+                    .Where(transfer => transfer.RequestId.HasValue && openIds.Contains(transfer.RequestId.Value))
+                    .Select(transfer => new { RequestId = transfer.RequestId!.Value, transfer.State, transfer.EndedAt })
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false))
+                    .ToLookup(attempt => attempt.RequestId);
+
+                var settledBefore = DateTime.UtcNow - DownloadSettleTime();
+                var givenUp = new List<Guid>();
+                foreach (var request in open)
+                {
+                    var own = attempts[request.Id].ToList();
+                    var running = own.Any(attempt => !attempt.State.HasFlag(TransferStates.Completed));
+
+                    // a request whose attempts were all pruned counts from its creation
+                    var lastActivity = own.Count == 0 ? request.CreatedAt : own.Max(attempt => attempt.EndedAt ?? DateTime.MinValue);
+
+                    if (!running && lastActivity < settledBefore)
+                    {
+                        givenUp.Add(request.Id);
+                    }
+                }
+
+                var closed = 0;
+                if (givenUp.Count > 0)
+                {
+                    // Checked again in the same statement: auto-retry may have queued a new attempt since the read
+                    // above. A request with an attempt running is not given up, and counts as still under way.
+                    closed = await context.DownloadRequests
+                        .Where(request => givenUp.Contains(request.Id) && request.State == DownloadRequestState.Active)
+                        .Where(request => !context.Transfers.Any(transfer =>
+                            transfer.RequestId == request.Id &&
+                            (transfer.State & TransferStates.Completed) != TransferStates.Completed))
+                        .ExecuteUpdateAsync(
+                            setter => setter
+                                .SetProperty(request => request.State, DownloadRequestState.Failed)
+                                .SetProperty(request => request.CompletedAt, DateTime.UtcNow),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (closed > 0)
+                    {
+                        Log.Information("Gave up on {Count} failed download(s) of wishlist item {Id}; the item searches again", closed, itemId);
+                    }
+                }
+
+                return new TrackDownloadState(succeeded, open.Count - closed);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Not knowing must not lead to a second download: treat the item as busy and look again next cycle.
+                Log.Warning(ex, "Could not read the download state of wishlist item {Id}; not downloading for it this cycle: {Message}", itemId, ex.Message);
+                return new TrackDownloadState(0, 1);
+            }
+        }
+
+        /// <summary>
+        ///     The peer and file of every attempt of this item's requests that were given up on. The next search
+        ///     usually finds the same source first; without this the item would download it, fail and give up again
+        ///     every cycle, without ever trying another source.
+        /// </summary>
+        private async Task<HashSet<(string Username, string Filename)>> GetFailedSourcesAsync(Guid itemId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await using var context = TransfersContextFactory.CreateDbContext();
+                var sources = await context.Transfers
+                    .AsNoTracking()
+                    .Where(transfer => context.DownloadRequests.Any(request =>
+                        request.Id == transfer.RequestId &&
+                        request.WishlistItemId == itemId &&
+                        request.State == DownloadRequestState.Failed))
+                    .Select(transfer => new { transfer.Username, transfer.Filename })
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                return sources.Select(source => (source.Username, source.Filename)).ToHashSet();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Could not read the failed sources of wishlist item {Id}: {Message}", itemId, ex.Message);
+                return [];
             }
         }
 
@@ -926,39 +1283,47 @@ namespace slskd.Wishlist
             // the network search is in flight cannot enqueue stale results.
             if (autoDownloadState.Enabled && autoDownloadState.AutoDownload && searchWithResponses?.Responses?.Any() == true)
             {
+                // A track item stays on until a download has actually succeeded, not merely been queued: a failed
+                // download must not leave it switched off with nothing in. What it already has and what is still
+                // under way count against its limit, so a search never queues a second copy next to the first.
+                var isTrack = item.SearchMode == "track";
+                var trackDownloads = isTrack ? await GetTrackDownloadStateAsync(item.Id, cancellationToken) : default;
+
+                if (isTrack && trackDownloads.Succeeded >= TrackDownloadLimit(item))
+                {
+                    item.Enabled = false;
+                    await context.SaveChangesAsync(cancellationToken);
+                    Log.Information("Wishlist item {Id} switched off: {Count} download(s) succeeded", item.Id, trackDownloads.Succeeded);
+                    return searchWithResponses ?? search;
+                }
+
                 var downloadResult = await AutoDownloadBestResultsAsync(
                     searchWithResponses,
                     item,
                     ignoredResults,
                     blockedUsers,
+                    trackDownloads.Succeeded + trackDownloads.Pending,
                     cancellationToken);
                 if (downloadResult.EnqueuedCount > 0)
                 {
                     item.TotalDownloadCount += downloadResult.EnqueuedCount;
 
-                    // Auto-disable when MaxDownloads limit is reached.
-                    // When MaxDownloads is null, disable after the first auto-download (legacy behavior).
-                    // Album and discography items download one complete folder and are done.
-                    var shouldDisable = item.MaxDownloads == null || item.SearchMode != "track"
-                        ? true
-                        : item.TotalDownloadCount >= item.MaxDownloads.Value;
-
-                    if (shouldDisable)
+                    if (isTrack)
                     {
-                        item.Enabled = false;
                         Log.Information(
-                            "Wishlist item {Id} disabled after reaching {Count} download(s) (limit: {Limit})",
+                            "Wishlist item {Id} queued {Count} file(s); it stays on until a download has succeeded",
                             item.Id,
-                            item.TotalDownloadCount,
-                            item.MaxDownloads.HasValue ? item.MaxDownloads.Value.ToString() : "1 (one-shot)");
+                            downloadResult.EnqueuedCount);
                     }
                     else
                     {
+                        // Album and discography items queue one complete folder and are done.
+                        item.Enabled = false;
                         Log.Information(
-                            "Wishlist item {Id} downloaded {Count}/{Limit} file(s); keeping enabled",
+                            "Wishlist item {Id} disabled after queueing its {Mode} ({Count} file(s))",
                             item.Id,
-                            item.TotalDownloadCount,
-                            item.MaxDownloads);
+                            item.SearchMode,
+                            downloadResult.EnqueuedCount);
                     }
 
                     await context.SaveChangesAsync(cancellationToken);
@@ -977,6 +1342,7 @@ namespace slskd.Wishlist
             WishlistItem item,
             IReadOnlyCollection<WishlistIgnoredResult> ignoredResults,
             IReadOnlySet<string> blockedUsers,
+            int trackDownloadsUsed,
             CancellationToken cancellationToken)
         {
             try
@@ -989,11 +1355,7 @@ namespace slskd.Wishlist
                 // Album/discography items take the complete best folder: max_downloads (item and global) do not apply.
                 var remainingDownloads = mode != "track"
                     ? int.MaxValue
-                    : Math.Min(
-                        item.MaxDownloads.HasValue
-                            ? item.MaxDownloads.Value - item.TotalDownloadCount
-                            : int.MaxValue,
-                        GlobalMaxDownloads - item.TotalDownloadCount);
+                    : RemainingTrackDownloads(item.MaxDownloads, GlobalMaxDownloads, trackDownloadsUsed);
                 if (remainingDownloads <= 0)
                 {
                     return WishlistDownloadResult.Empty;
@@ -1006,6 +1368,7 @@ namespace slskd.Wishlist
                     file => itemResultFileFilter(file) && globalResultFileFilter(file));
                 var alreadyDownloaded = await GetRecentlyCompletedTrackKeysAsync(item.SoulseekSearchText, cancellationToken)
                     .ConfigureAwait(false);
+                var failedSources = await GetFailedSourcesAsync(wishlistItemId, cancellationToken).ConfigureAwait(false);
 
                 var candidates = new List<SourceCandidate>();
                 foreach (var response in search.Responses)
@@ -1019,6 +1382,7 @@ namespace slskd.Wishlist
                     {
                         if (!fileFilter(file) ||
                             IsIgnored(ignoredResults, response.Username, file.Filename) ||
+                            failedSources.Contains((response.Username, file.Filename)) ||
                             IsAlreadyDownloadedElsewhere(alreadyDownloaded, file.Filename, file.Length))
                         {
                             continue;
@@ -1131,11 +1495,7 @@ namespace slskd.Wishlist
 
                 var finalRemainingDownloads = mode != "track"
                     ? int.MaxValue
-                    : Math.Min(
-                        latestState.MaxDownloads.HasValue
-                            ? latestState.MaxDownloads.Value - latestState.TotalDownloadCount
-                            : int.MaxValue,
-                        GlobalMaxDownloads - latestState.TotalDownloadCount);
+                    : RemainingTrackDownloads(latestState.MaxDownloads, GlobalMaxDownloads, trackDownloadsUsed);
                 if (finalRemainingDownloads <= 0)
                 {
                     return WishlistDownloadResult.Empty;
@@ -1302,7 +1662,8 @@ namespace slskd.Wishlist
 
         // Version/edition markers that make a candidate suspect unless Lidarr's own release
         // title/disambiguation (or the Wishlist search text) already carries the same term.
-        private static readonly string[] EditionMismatchMarkers =
+        // internal: WishlistOwnership also refuses these versions as "already owned"
+        internal static readonly string[] EditionMismatchMarkers =
         [
             "session", "sessions", "live", "acoustic", "unplugged", "remix", "remixes",
             "karaoke", "instrumental", "instrumentals", "demo", "demos", "rehearsal",
