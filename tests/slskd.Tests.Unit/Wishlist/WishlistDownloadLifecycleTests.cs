@@ -151,6 +151,28 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         Assert.Equal(0, item.RepeatSearchCount);
     }
 
+    [Theory]
+    [InlineData("Transfer rejected: Overwhelmed with requests; try again later.")]
+    [InlineData("Transfer rejected: Too many files")]
+    public async Task Cycle_PeerRefusedForBeingBusy_ItsOtherCopiesAreSkippedForAnotherPeer(string refusal)
+    {
+        const string OtherCopy = @"Other\Artist - Title.flac";
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-a", OtherCopy), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+
+        Assert.True(await CycleAsync(itemId));
+        var first = Assert.Single(queued);
+        Assert.Equal("peer-a", first.Username);
+        await EndDownloadAsync("peer-a", first.File.Filename, exception: refusal);
+
+        // A busy peer refuses its other copy just the same: the next try goes to another peer.
+        Assert.True(await CycleAsync(itemId));
+
+        Assert.Equal(2, queued.Count);
+        Assert.Equal("peer-b", queued[1].Username);
+    }
+
     [Fact]
     public async Task Cycle_EveryResultFailed_TheSearchIsRepeatedOnce_ItsResultsAreTriedToo_ThenTheItemIsSwitchedOff()
     {

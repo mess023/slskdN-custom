@@ -1509,7 +1509,11 @@ namespace slskd.Wishlist
         /// <param name="itemId">The wishlist item.</param>
         /// <param name="alsoRequest">A request whose sources are left out as well, failed or not: the one a second source is started for.</param>
         /// <param name="cancellationToken">The token to monitor for cancellation.</param>
-        private async Task<HashSet<(string Username, string Filename)>> GetFailedSourcesAsync(Guid itemId, Guid? alsoRequest, CancellationToken cancellationToken)
+        /// <returns>
+        ///     The failed sources, and the peers that refused one of them within the last 90 minutes because they were too busy.
+        ///     Such a peer refuses its other copies of the file just the same, so those are skipped too.
+        /// </returns>
+        private async Task<(HashSet<(string Username, string Filename)> Files, HashSet<string> BusyPeers)> GetFailedSourcesAsync(Guid itemId, Guid? alsoRequest, CancellationToken cancellationToken)
         {
             try
             {
@@ -1524,11 +1528,17 @@ namespace slskd.Wishlist
                         request.WishlistItemId == itemId &&
                         request.State == DownloadRequestState.Failed))
                     .Where(transfer => transfer.Exception != shutdown)
-                    .Select(transfer => new { transfer.Username, transfer.Filename })
+                    .Select(transfer => new { transfer.Username, transfer.Filename, transfer.Exception, transfer.EndedAt })
                     .ToListAsync(cancellationToken)
                     .ConfigureAwait(false);
 
-                return sources.Select(source => (source.Username, source.Filename)).ToHashSet();
+                var busySince = DateTime.UtcNow - BusyPeerWindow;
+                var busyPeers = sources
+                    .Where(source => source.EndedAt >= busySince && IsBusyRefusal(source.Exception))
+                    .Select(source => source.Username)
+                    .ToHashSet();
+
+                return (sources.Select(source => (source.Username, source.Filename)).ToHashSet(), busyPeers);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1537,9 +1547,23 @@ namespace slskd.Wishlist
             catch (Exception ex)
             {
                 Log.Debug(ex, "Could not read the failed sources of wishlist item {Id}: {Message}", itemId, ex.Message);
-                return [];
+                return ([], []);
             }
         }
+
+        /// <summary>How long a peer that refused a download for being too busy is passed over.</summary>
+        private static readonly TimeSpan BusyPeerWindow = TimeSpan.FromMinutes(90);
+
+        /// <summary>
+        ///     True when a peer refused a download because it is too busy, not because of the file: its other copies of
+        ///     the file would be refused too.
+        /// </summary>
+        internal static bool IsBusyRefusal(string? exception)
+            => exception is not null
+                && (exception.Contains("Overwhelmed", StringComparison.OrdinalIgnoreCase)
+                    || exception.Contains("try again later", StringComparison.OrdinalIgnoreCase)
+                    || exception.Contains("Too many files", StringComparison.OrdinalIgnoreCase)
+                    || exception.Contains("Too many megabytes", StringComparison.OrdinalIgnoreCase));
 
         private async Task<SlskdSearch?> ExecuteWishlistSearchAsync(
             WishlistItem item,
@@ -1772,12 +1796,12 @@ namespace slskd.Wishlist
                             : TrackTitleMatch.Accepts(item.SoulseekSearchText, file.Filename))));
                 var alreadyDownloaded = await GetRecentlyCompletedTrackKeysAsync(item.SoulseekSearchText, cancellationToken)
                     .ConfigureAwait(false);
-                var failedSources = await GetFailedSourcesAsync(wishlistItemId, besideFor, cancellationToken).ConfigureAwait(false);
+                var (failedSources, busyPeers) = await GetFailedSourcesAsync(wishlistItemId, besideFor, cancellationToken).ConfigureAwait(false);
 
                 var candidates = new List<SourceCandidate>();
                 foreach (var response in search.Responses)
                 {
-                    if (blockedUsers.Contains(response.Username))
+                    if (blockedUsers.Contains(response.Username) || busyPeers.Contains(response.Username))
                     {
                         continue;
                     }
