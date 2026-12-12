@@ -60,6 +60,14 @@ namespace slskd.Transfers
         [JsonIgnore]
         public int AutoReplaceAttempts { get; set; }
 
+        /// <summary>
+        ///     Gets or sets a value indicating whether automatic retry and automatic replacement leave this download
+        ///     alone. Set for the downloads of a track-mode wishlist item: when one fails, the item itself tries the
+        ///     next result of its search.
+        /// </summary>
+        [JsonIgnore]
+        public bool NoAutoRetry { get; set; }
+
         public DateTime? NextAttemptAt { get; set; }
 
         public TransferStates State { get; set; } = TransferStates.None;

@@ -35,6 +35,12 @@ namespace slskd.Wishlist
                 .Property(e => e.LastViewedAt)
                 .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : null);
 
+            // the multi-row insert of new items names its columns and leaves this one out
+            modelBuilder
+                .Entity<WishlistItem>()
+                .Property(e => e.RepeatSearchCount)
+                .HasDefaultValue(0);
+
             modelBuilder
                 .Entity<WishlistItem>()
                 .HasIndex(e => e.SearchText);

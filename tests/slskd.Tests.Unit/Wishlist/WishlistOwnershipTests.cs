@@ -69,11 +69,24 @@ public class WishlistOwnershipTests
     [InlineData("Artist Title live", @"Music\Artist - Title (Live).flac", true)] // the live version was asked for
     [InlineData("Artist Title remix", @"Music\Artist - Title (Remix).flac", true)]
     [InlineData("Artist Title", @"Music\Artist - Title (Original Mix).flac", true)]
-    [InlineData("Artist Title", @"Music\Artist - Title (Extended Mix).flac", true)]
-    [InlineData("Artist Title", @"Music\Artist - Title (Edit).flac", true)] // "edit" alone is no marker, "radio edit" is
+    [InlineData("Artist Title", @"Music\Artist - Title (Extended Mix).flac", false)] // an extended mix is a version too
+    [InlineData("Artist Title", @"Music\Artist - Title (Edit).flac", false)] // so is an edit
+    [InlineData("Artist Title edit", @"Music\Artist - Title (Edit).flac", true)]
     public void IsOwnedCopy_AnotherVersionOfTheTrack_IsNotOwned(string searchText, string path, bool expected)
     {
         Assert.Equal(expected, WishlistOwnership.IsOwnedCopy(searchText, path));
+    }
+
+    // The original and the extended mix are told apart: an owned extended mix does not count as the original.
+    [Theory]
+    [InlineData(@"Music\Artist - Title (Extended Mix).flac", true, true)]
+    [InlineData(@"Music\Artist - Title (Extended Mix).flac", false, false)]
+    [InlineData(@"Music\Artist - Title.flac", true, false)]
+    [InlineData(@"Music\Artist - Title.flac", false, true)]
+    [InlineData(@"Music\Artist - Title (Somebody Remix) (Extended Mix).flac", true, false)] // a remix, not the extended mix
+    public void IsOwnedCopy_LooksForEitherTheOriginalOrTheExtendedMix(string path, bool extendedMix, bool expected)
+    {
+        Assert.Equal(expected, WishlistOwnership.IsOwnedCopy("Artist Title", path, extendedMix));
     }
 
     [Fact]

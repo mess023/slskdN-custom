@@ -24,12 +24,14 @@ using SlskdTransfer = slskd.Transfers.Transfer;
 public sealed class WishlistDownloadLifecycleTests : IDisposable
 {
     private const string Track = @"Music\Artist - Title.flac";
+    private const string ExtendedMix = @"Music\Artist - Title (Extended Mix).flac";
 
     private readonly SqliteConnection wishlistConnection = new("Data Source=:memory:");
     private readonly SqliteConnection transfersConnection = new("Data Source=:memory:");
     private readonly DbContextOptions<WishlistDbContext> wishlistOptions;
     private readonly DbContextOptions<TransfersDbContext> transfersOptions;
     private readonly Mock<ISearchService> searches = new();
+    private readonly List<SlskdSearch> storedSearches = new();
     private readonly Mock<IDownloadService> downloads = new();
     private readonly Mock<IShareService> shares = new();
     private readonly string testRoot = Path.Combine(Path.GetTempPath(), "slskdn-wishlist-tests", Guid.NewGuid().ToString("N"));
@@ -61,6 +63,294 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         {
             System.IO.Directory.Delete(testRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Cycle_OnlyTheExtendedMixCameIn_TheItemIsDoneAndDoesNotSearchForTheOriginal()
+    {
+        var itemId = await AddItemAsync();
+        var extended = new SlskdTransfer
+        {
+            Id = Guid.NewGuid(),
+            Username = "peer",
+            Direction = TransferDirection.Download,
+            Filename = @"Music\Artist - Title (Extended Mix).flac",
+            Size = 1000,
+            RequestedAt = DateTime.UtcNow.AddMinutes(-2),
+            EndedAt = DateTime.UtcNow.AddMinutes(-1),
+            State = TransferStates.Completed | TransferStates.Succeeded,
+        };
+        await AddRequestAsync(itemId, DownloadRequestState.Completed, extended);
+
+        Assert.False(await ShouldSearchAsync(itemId));
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task Cycle_AfterARestartWithOneSlotStillUnderWay_NothingIsSearchedOrQueuedAgain()
+    {
+        // the original is queued at a peer, the extended mix failed: a fresh service must not queue either a second time
+        var itemId = await AddItemAsync();
+        await AddRequestAsync(itemId, DownloadRequestState.Active, Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null));
+        await AddRequestAsync(itemId, DownloadRequestState.Active, Attempt(TransferStates.Completed | TransferStates.Errored, endedMinutesAgo: 2));
+
+        Assert.False(await ShouldSearchAsync(itemId, CreateService()));
+        Assert.True((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task ExtendedMixSharedLocally_TheItemSearchesForTheOriginalAndDownloadsOnlyThat()
+    {
+        var itemId = await AddItemAsync();
+        Share(@"Music\complete\Artist - Title (Extended Mix).flac");
+        SetUpSearchFinding(("peer-a", Track), ("peer-c", ExtendedMix));
+        var queued = SetUpEnqueue(itemId);
+
+        Assert.True(await ShouldSearchAsync(itemId));
+        await CreateService().RunSearchAsync(itemId);
+
+        Assert.Equal(Track, Assert.Single(queued).File.Filename);
+        Assert.True((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task ExtendedMixSharedLocally_NoOriginalFound_TheItemIsDone()
+    {
+        var itemId = await AddItemAsync();
+        Share(@"Music\complete\Artist - Title (Extended Mix).flac");
+        SetUpSearchFinding(("peer-c", ExtendedMix));
+        var queued = SetUpEnqueue(itemId);
+
+        Assert.True(await ShouldSearchAsync(itemId));
+        await CreateService().RunSearchAsync(itemId);
+
+        Assert.Empty(queued);
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task Cycle_FailedDownload_TheNextResultOfTheSameSearchIsQueuedWithoutSearchingAgain()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+
+        Assert.True(await CycleAsync(itemId));
+        var first = Assert.Single(queued);
+        Assert.True(first.File.NoAutoRetry);
+        await EndDownloadAsync(first.Username, Track);
+
+        // It failed a moment ago. Nothing retries it, so the item moves on at its next turn.
+        Assert.True(await CycleAsync(itemId));
+
+        Assert.Equal(2, queued.Count);
+        Assert.NotEqual(first.Username, queued[1].Username);
+        Assert.Equal(1, NetworkSearches);
+        var item = await GetItemAsync(itemId);
+        Assert.True(item.Enabled);
+        Assert.Equal(0, item.RepeatSearchCount);
+    }
+
+    [Fact]
+    public async Task Cycle_EveryResultFailed_TheSearchIsRepeatedOnce_ItsResultsAreTriedToo_ThenTheItemIsSwitchedOff()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track));
+        var queued = SetUpEnqueue(itemId);
+        await CycleAsync(itemId);
+        await EndDownloadAsync("peer-a", Track);
+
+        // Nothing is left in the first search: the one repeat, which finds two more peers.
+        SetUpSearchFinding(("peer-a", Track), ("peer-x", Track), ("peer-y", Track));
+        await CycleAsync(itemId);
+        Assert.Equal(2, NetworkSearches);
+        Assert.Equal(1, (await GetItemAsync(itemId)).RepeatSearchCount);
+        Assert.Equal(2, queued.Count);
+        Assert.NotEqual("peer-a", queued[1].Username);
+
+        // The results of the repeated search are walked down as well, without a third search.
+        await EndDownloadAsync(queued[1].Username, Track);
+        await CycleAsync(itemId);
+        Assert.Equal(3, queued.Count);
+        Assert.DoesNotContain(queued[2].Username, new[] { "peer-a", queued[1].Username });
+        await EndDownloadAsync(queued[2].Username, Track);
+
+        await CycleAsync(itemId);
+        Assert.Equal(3, queued.Count);
+        Assert.Equal(2, NetworkSearches);
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task Cycle_RepeatedSearchFindsNothingNew_TheItemIsSwitchedOffAtItsNextTurn()
+    {
+        // Every turn uses a new service and new database contexts, as after a restart: the repeat is remembered.
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track));
+        var queued = SetUpEnqueue(itemId);
+        await CycleAsync(itemId);
+        await EndDownloadAsync("peer-a", Track);
+
+        await CycleAsync(itemId);
+        Assert.Equal(2, NetworkSearches);
+        Assert.True((await GetItemAsync(itemId)).Enabled);
+
+        await CycleAsync(itemId);
+        Assert.Equal(2, NetworkSearches);
+        Assert.Single(queued);
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task Cycle_ExtendedMixFailed_ItsNextResultIsQueued_AndTheItemStaysOnUntilNothingIsLeftToTry()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-c", ExtendedMix), ("peer-d", ExtendedMix));
+        var queued = SetUpEnqueue(itemId);
+        await CycleAsync(itemId);
+        Assert.Equal(2, queued.Count);
+        var firstExtended = queued.Single(download => download.File.Filename == ExtendedMix).Username;
+        await EndDownloadAsync("peer-a", Track, succeeded: true);
+
+        // The original is in and the extended mix is still under way: the item waits for it.
+        Assert.False(await CycleAsync(itemId));
+        Assert.True((await GetItemAsync(itemId)).Enabled);
+
+        await EndDownloadAsync(firstExtended, ExtendedMix);
+        Assert.True(await CycleAsync(itemId));
+        Assert.Equal(3, queued.Count);
+        Assert.Equal(ExtendedMix, queued[2].File.Filename);
+        Assert.NotEqual(firstExtended, queued[2].Username);
+        Assert.True((await GetItemAsync(itemId)).Enabled);
+
+        // That one fails too. The extended mix never brings about a search of its own: the item is done.
+        await EndDownloadAsync(queued[2].Username, ExtendedMix);
+        await CycleAsync(itemId);
+        Assert.Equal(3, queued.Count);
+        Assert.Equal(1, NetworkSearches);
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task Cycle_OriginalFailedAfterTheExtendedMixCameIn_TheSearchIsRepeatedOnceForTheOriginalAlone()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-c", ExtendedMix));
+        var queued = SetUpEnqueue(itemId);
+        await CycleAsync(itemId);
+        Assert.Equal(2, queued.Count);
+        await EndDownloadAsync("peer-c", ExtendedMix, succeeded: true);
+        await EndDownloadAsync("peer-a", Track);
+
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track), ("peer-c", ExtendedMix), ("peer-d", ExtendedMix));
+        Assert.True(await CycleAsync(itemId));
+
+        Assert.Equal(2, NetworkSearches);
+        Assert.Equal(3, queued.Count);
+        Assert.Equal(("peer-b", Track), (queued[2].Username, queued[2].File.Filename));
+        Assert.Equal(1, (await GetItemAsync(itemId)).RepeatSearchCount);
+    }
+
+    [Fact]
+    public async Task Cycle_DownloadCutShortByARestart_TheSameSourceIsQueuedAgain()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track));
+        var queued = SetUpEnqueue(itemId);
+        await CycleAsync(itemId);
+        await EndDownloadAsync("peer-a", Track, exception: "Application shut down");
+
+        Assert.True(await CycleAsync(itemId));
+
+        Assert.Equal(2, queued.Count);
+        Assert.Equal("peer-a", queued[1].Username);
+        Assert.Equal(1, NetworkSearches);
+        Assert.Equal(0, (await GetItemAsync(itemId)).RepeatSearchCount);
+    }
+
+    [Fact]
+    public async Task Cycle_OwnDownloadThatWaitedTooLongInAPeersQueue_IsCancelled()
+    {
+        var itemId = await AddItemAsync();
+        var hanger = Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null, noAutoRetry: true);
+        hanger.RequestedAt = DateTime.UtcNow.AddHours(-13);
+        var recent = Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null, noAutoRetry: true);
+        var notOurs = Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null);
+        notOurs.RequestedAt = DateTime.UtcNow.AddHours(-13);
+        await AddRequestAsync(itemId, DownloadRequestState.Active, hanger);
+        await AddRequestAsync(itemId, DownloadRequestState.Active, recent);
+        await AddRequestAsync(itemId, DownloadRequestState.Active, notOurs);
+
+        Assert.False(await CycleAsync(itemId));
+
+        // only the one automatic replacement leaves alone, and only past auto_replace.queue_timeout_hours (12)
+        downloads.Verify(d => d.TryCancel(hanger.Id), Times.Once);
+        downloads.Verify(d => d.TryCancel(It.IsAny<Guid>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SearchNow_AfterAFailedDownload_SearchesTheNetworkAndDoesNotUseUpTheRepeat()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+        await CycleAsync(itemId);
+        await EndDownloadAsync(queued[0].Username, Track);
+
+        await CreateService().RunSearchAsync(itemId);
+
+        Assert.Equal(2, NetworkSearches);
+        Assert.Equal(2, queued.Count);
+        Assert.NotEqual(queued[0].Username, queued[1].Username);
+        Assert.Equal(0, (await GetItemAsync(itemId)).RepeatSearchCount);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_SwitchingAnItemBackOn_LetsItRepeatItsSearchOnceMore()
+    {
+        var itemId = await AddItemAsync();
+        await using (var context = new WishlistDbContext(wishlistOptions))
+        {
+            await context.WishlistItems.ExecuteUpdateAsync(s => s.SetProperty(i => i.Enabled, false).SetProperty(i => i.RepeatSearchCount, 1));
+        }
+
+        var item = await GetItemAsync(itemId);
+        item.Enabled = true;
+        await CreateService().UpdateAsync(item);
+
+        Assert.Equal(0, (await GetItemAsync(itemId)).RepeatSearchCount);
+    }
+
+    [Fact]
+    public void Migration_AddsTheRepeatSearchCountColumnToAnExistingDatabaseOnce()
+    {
+        System.IO.Directory.CreateDirectory(testRoot);
+        var connectionString = $"Data Source={Path.Combine(testRoot, "wishlist.db")};Pooling=False";
+        using (var connection = new SqliteConnection(connectionString))
+        {
+            connection.Open();
+            using var create = new SqliteCommand("CREATE TABLE WishlistItems (Id TEXT NOT NULL PRIMARY KEY, SearchText TEXT NOT NULL); INSERT INTO WishlistItems VALUES ('a', 'artist title')", connection);
+            create.ExecuteNonQuery();
+        }
+
+        new slskd.Migrations.Z12012026_WishlistRepeatSearchCountMigration(connectionString).Apply();
+        new slskd.Migrations.Z12012026_WishlistRepeatSearchCountMigration(connectionString).Apply();
+
+        using var check = new SqliteConnection(connectionString);
+        check.Open();
+        using var count = new SqliteCommand("SELECT COUNT(*) FROM pragma_table_info('WishlistItems') WHERE name = 'RepeatSearchCount'", check);
+        Assert.Equal(1L, (long)count.ExecuteScalar()!);
+        using var value = new SqliteCommand("SELECT RepeatSearchCount FROM WishlistItems WHERE Id = 'a'", check);
+        Assert.Equal(0L, (long)value.ExecuteScalar()!);
+    }
+
+    [Fact]
+    public async Task Cycle_AnExtendedMixSharedLocally_DoesNotCountForAnOriginalMixSearch()
+    {
+        var itemId = await AddItemAsync(searchText: "artist title original mix");
+        Share(@"Music\complete\Artist - Title (Extended Mix).flac");
+
+        Assert.True(await ShouldSearchAsync(itemId));
     }
 
     [Fact]
@@ -350,7 +640,7 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
 
         await CreateService().RunSearchAsync(itemId);
 
-        Assert.Single(queued);
+        Assert.False(Assert.Single(queued).File.NoAutoRetry); // a folder keeps the automatic retries
         Assert.False((await GetItemAsync(itemId)).Enabled);
     }
 
@@ -369,13 +659,14 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         Assert.True(await ShouldSearchAsync(itemId, service));
     }
 
-    private static SlskdTransfer Attempt(TransferStates state, int? endedMinutesAgo, bool removed = false)
+    private static SlskdTransfer Attempt(TransferStates state, int? endedMinutesAgo, bool removed = false, string filename = Track, string username = "peer", bool noAutoRetry = false)
         => new()
         {
+            NoAutoRetry = noAutoRetry,
             Id = Guid.NewGuid(),
-            Username = "peer",
+            Username = username,
             Direction = TransferDirection.Download,
-            Filename = Track,
+            Filename = filename,
             Size = 1000,
             RequestedAt = DateTime.UtcNow.AddMinutes(-(endedMinutesAgo ?? 0) - 1),
             EndedAt = endedMinutesAgo.HasValue ? DateTime.UtcNow.AddMinutes(-endedMinutesAgo.Value) : null,
@@ -460,7 +751,7 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         {
             Id = Guid.NewGuid(),
             Name = "Artist - Title.flac",
-            OriginalFilename = Track,
+            OriginalFilename = attempts.FirstOrDefault()?.Filename ?? Track,
             State = state,
             CreatedAt = DateTime.UtcNow.AddHours(-4),
             WishlistItemId = itemId,
@@ -476,6 +767,37 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
 
         await context.SaveChangesAsync();
         return request.Id;
+    }
+
+    // One turn of the background cycle for the item, with a new service and new database contexts.
+    private async Task<bool> CycleAsync(Guid itemId)
+    {
+        await using var context = new WishlistDbContext(wishlistOptions);
+        var item = await context.WishlistItems.SingleAsync(candidate => candidate.Id == itemId);
+        return await CreateService().ProcessItemInCycleAsync(item, context, CancellationToken.None);
+    }
+
+    // Ends the download of that file from that peer just now: failed (with the exception given), or come in.
+    private async Task EndDownloadAsync(string username, string filename, bool succeeded = false, string? exception = null)
+    {
+        var state = succeeded ? TransferStates.Completed | TransferStates.Succeeded : TransferStates.Completed | TransferStates.Errored;
+        await using var transfers = new TransfersDbContext(transfersOptions);
+        var requestIds = await transfers.Transfers
+            .Where(t => t.Username == username && t.Filename == filename)
+            .Select(t => t.RequestId)
+            .ToListAsync();
+        await transfers.Transfers
+            .Where(t => t.Username == username && t.Filename == filename && t.EndedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.State, state)
+                .SetProperty(t => t.EndedAt, DateTime.UtcNow)
+                .SetProperty(t => t.Exception, exception));
+        if (succeeded)
+        {
+            await transfers.DownloadRequests
+                .Where(r => requestIds.Contains(r.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.State, DownloadRequestState.Completed));
+        }
     }
 
     private async Task<DownloadRequestState> GetRequestStateAsync(Guid requestId)
@@ -529,36 +851,47 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
             .Setup(s => s.SearchLocalAsync(It.IsAny<SearchQuery>()))
             .ReturnsAsync(new[] { new Soulseek.File(1, remoteFilename, 1000, Path.GetExtension(remoteFilename)) });
 
+    // The number of searches that went out to the network.
+    private int NetworkSearches => storedSearches.Count;
+
     private void SetUpSearchFinding(string remoteFilename)
+        => SetUpSearchFinding(("peer", remoteFilename));
+
+    private void SetUpSearchFinding(params (string Username, string Filename)[] offers)
     {
         searches
             .Setup(s => s.StartAsync(It.IsAny<Guid>(), It.IsAny<SearchQuery>(), It.IsAny<SearchScope>(), It.IsAny<SearchOptions>(), It.IsAny<List<string>>(), It.IsAny<string>(), It.IsAny<Guid?>()))
-            .ReturnsAsync(new SlskdSearch { State = SearchStates.Requested });
+            .Returns((Guid id, SearchQuery _, SearchScope _, SearchOptions _, List<string> _, string _, Guid? _) =>
+            {
+                storedSearches.Add(new SlskdSearch
+                {
+                    Id = id,
+                    State = SearchStates.Completed,
+                    ResponseCount = offers.Select(offer => offer.Username).Distinct().Count(),
+                    FileCount = offers.Length,
+                    Responses = offers
+                        .GroupBy(offer => offer.Username)
+                        .Select(peer => new SearchResponse
+                        {
+                            Username = peer.Key,
+                            HasFreeUploadSlot = true,
+                            FileCount = peer.Count(),
+                            Files = peer.Select(offer => new SearchFile { Filename = offer.Filename, Size = 1000, Extension = "flac" }).ToList(),
+                        })
+                        .ToList(),
+                });
+                return Task.FromResult(new SlskdSearch { Id = id, State = SearchStates.Requested });
+            });
         searches
             .Setup(s => s.FindAsync(It.IsAny<Expression<Func<SlskdSearch, bool>>>(), It.IsAny<bool>()))
-            .ReturnsAsync(new SlskdSearch
-            {
-                State = SearchStates.Completed,
-                ResponseCount = 1,
-                FileCount = 1,
-                Responses = new List<SearchResponse>
-                {
-                    new()
-                    {
-                        Username = "peer",
-                        HasFreeUploadSlot = true,
-                        FileCount = 1,
-                        Files = new List<SearchFile> { new() { Filename = remoteFilename, Size = 1000, Extension = "flac" } },
-                    },
-                },
-            });
+            .Returns((Expression<Func<SlskdSearch, bool>> match, bool _) => Task.FromResult(storedSearches.LastOrDefault(match.Compile())));
     }
 
     // Stands in for the download service: records what was queued and writes the request and its first attempt,
     // which is what the wishlist reads back to see whether a download is under way.
-    private List<DownloadEnqueueRequest> SetUpEnqueue(Guid itemId)
+    private List<(string Username, DownloadEnqueueRequest File)> SetUpEnqueue(Guid itemId)
     {
-        var queued = new List<DownloadEnqueueRequest>();
+        var queued = new List<(string Username, DownloadEnqueueRequest File)>();
         downloads
             .Setup(d => d.EnqueueAsync(It.IsAny<string>(), It.IsAny<IEnumerable<DownloadEnqueueRequest>>(), It.IsAny<CancellationToken>()))
             .Returns(async (string username, IEnumerable<DownloadEnqueueRequest> files, CancellationToken _) =>
@@ -566,9 +899,9 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
                 var enqueued = new List<SlskdTransfer>();
                 foreach (var file in files)
                 {
-                    queued.Add(file);
+                    queued.Add((username, file));
                     Assert.Equal(itemId, file.WishlistItemId);
-                    var attempt = Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null);
+                    var attempt = Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null, filename: file.Filename, username: username, noAutoRetry: file.NoAutoRetry);
                     await AddRequestAsync(itemId, DownloadRequestState.Active, attempt);
                     enqueued.Add(attempt);
                 }

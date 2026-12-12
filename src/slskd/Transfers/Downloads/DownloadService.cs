@@ -788,6 +788,7 @@ namespace slskd.Transfers.Downloads
                                 DestinationDirectory = file.DestinationDirectory,
                                 StartOffset = 0, // todo: maybe implement resumeable downloads?
                                 AutoReplaceAttempts = file.AutoReplaceAttempts,
+                                NoAutoRetry = file.NoAutoRetry,
                                 RequestedAt = DateTime.UtcNow,
                                 State = TransferStates.Queued | TransferStates.Locally,
                                 BitRate = file.BitRate,
@@ -1228,6 +1229,7 @@ namespace slskd.Transfers.Downloads
                     (transfer.State & TransferStates.Cancelled) != TransferStates.Cancelled &&
                     (transfer.State & TransferStates.Rejected) != TransferStates.Rejected)
                 .Where(transfer => transfer.EndedAt.HasValue && transfer.EndedAt.Value < endedBefore)
+                .Where(transfer => !transfer.NoAutoRetry) // its owner tries the next source itself
                 .OrderBy(transfer => transfer.EndedAt)
                 .ThenBy(transfer => transfer.Id)
                 .Select(transfer => new Transfer

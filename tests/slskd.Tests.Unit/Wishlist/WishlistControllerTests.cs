@@ -259,10 +259,10 @@ public class WishlistControllerTests : IDisposable
     {
         var filter = WishlistService.CreateSearchFileFilter("flac -chiefs -booka");
 
-        Assert.True(filter(@"Music\The Adicts\2014 Album\01 Song.flac"));
-        Assert.False(filter(@"Music\The Adicts\2014 Album\02 Song.mp3"));
-        Assert.False(filter(@"Music\Chiefs\2014 Album\01 Song.flac"));
-        Assert.False(filter(@"Music\Booka Shade\2014 Album\01 Song.flac"));
+        Assert.True(filter(@"Music\The Adicts\2014 Album\01 Artist Title Track Song.flac"));
+        Assert.False(filter(@"Music\The Adicts\2014 Album\02 Artist Title Track Song.mp3"));
+        Assert.False(filter(@"Music\Chiefs\2014 Album\01 Artist Title Track Song.flac"));
+        Assert.False(filter(@"Music\Booka Shade\2014 Album\01 Artist Title Track Song.flac"));
     }
 
     [Fact]
@@ -270,8 +270,8 @@ public class WishlistControllerTests : IDisposable
     {
         var filter = WishlistService.CreateSearchFileFilter("-chiefs -booka");
 
-        Assert.True(filter(@"Music\The Adicts\2014 Album\01 Song.mp3"));
-        Assert.False(filter(@"Music\Chiefs\2014 Album\01 Song.flac"));
+        Assert.True(filter(@"Music\The Adicts\2014 Album\01 Artist Title Track Song.mp3"));
+        Assert.False(filter(@"Music\Chiefs\2014 Album\01 Artist Title Track Song.flac"));
     }
 
     [Fact]
@@ -281,17 +281,17 @@ public class WishlistControllerTests : IDisposable
 
         Assert.False(filter(new Soulseek.File(
             1,
-            "Music\\Album\\01 Song.mp3",
+            "Music\\Album\\01 Artist Title Track Song.mp3",
             100,
             ".mp3",
             [new FileAttribute(FileAttributeType.BitRate, 128)])));
         Assert.True(filter(new Soulseek.File(
             2,
-            "Music\\Album\\02 Song.mp3",
+            "Music\\Album\\02 Artist Title Track Song.mp3",
             100,
             ".mp3",
             [new FileAttribute(FileAttributeType.BitRate, 320)])));
-        Assert.False(filter(new Soulseek.File(3, "Music\\Album\\03 Song.flac", 100, ".flac")));
+        Assert.False(filter(new Soulseek.File(3, "Music\\Album\\03 Artist Title Track Song.flac", 100, ".flac")));
     }
 
     [Fact]
@@ -301,17 +301,17 @@ public class WishlistControllerTests : IDisposable
 
         Assert.False(filter(new slskd.Search.File
         {
-            Filename = "Music\\Album\\01 Song.mp3",
+            Filename = "Music\\Album\\01 Artist Title Track Song.mp3",
             BitRate = 128,
         }));
         Assert.True(filter(new slskd.Search.File
         {
-            Filename = "Music\\Album\\02 Song.mp3",
+            Filename = "Music\\Album\\02 Artist Title Track Song.mp3",
             BitRate = 320,
         }));
         Assert.False(filter(new slskd.Search.File
         {
-            Filename = "Music\\Album\\03 Song.flac",
+            Filename = "Music\\Album\\03 Artist Title Track Song.flac",
             BitRate = 1000,
         }));
     }
@@ -321,11 +321,11 @@ public class WishlistControllerTests : IDisposable
     {
         var filter = WishlistService.CreateFileFilter("mp3 minbr:320 OR aac minbr:256");
 
-        Assert.True(filter(CreateSoulseekFile("01 Song.mp3", 320)));
-        Assert.False(filter(CreateSoulseekFile("02 Song.mp3", 256)));
+        Assert.True(filter(CreateSoulseekFile("01 Artist Title Track Song.mp3", 320)));
+        Assert.False(filter(CreateSoulseekFile("02 Artist Title Track Song.mp3", 256)));
         Assert.True(filter(CreateSoulseekFile("03 Song.aac", 256)));
         Assert.False(filter(CreateSoulseekFile("04 Song.aac", 192)));
-        Assert.False(filter(CreateSoulseekFile("05 Song.flac", 1_000)));
+        Assert.False(filter(CreateSoulseekFile("05 Artist Title Track Song.flac", 1_000)));
     }
 
     [Fact]
@@ -333,7 +333,7 @@ public class WishlistControllerTests : IDisposable
     {
         var filter = WishlistService.CreateSearchResultFileFilter("mp3 minbr:320 OR aac minbr:256 -demo");
 
-        Assert.True(filter(new slskd.Search.File { Filename = "01 Song.mp3", BitRate = 320 }));
+        Assert.True(filter(new slskd.Search.File { Filename = "01 Artist Title Track Song.mp3", BitRate = 320 }));
         Assert.True(filter(new slskd.Search.File { Filename = "02 Song.aac", BitRate = 256 }));
         Assert.False(filter(new slskd.Search.File { Filename = "03 Demo.aac", BitRate = 256 }));
         Assert.False(filter(new slskd.Search.File { Filename = "04 Song.aac", BitRate = 192 }));
@@ -344,7 +344,7 @@ public class WishlistControllerTests : IDisposable
     {
         var filter = WishlistService.CreateSearchFileFilter("mp3 minbr:320");
 
-        Assert.False(filter("Music\\Album\\01 Song.mp3"));
+        Assert.False(filter("Music\\Album\\01 Artist Title Track Song.mp3"));
     }
 
     [Theory]
@@ -618,14 +618,14 @@ public class WishlistControllerTests : IDisposable
                             LockedFileCount = 2,
                             Files =
                             [
-                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\01 Song.flac", Size = 100 },
-                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\02 demo.flac", Size = 100 },
+                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\01 Artist Title Track Song.flac", Size = 100 },
+                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\02 Artist Title demo.flac", Size = 100 },
                                 new slskd.Search.File { Filename = @"Music\Artist Title\Album\cover.jpg", Size = 100 },
                             ],
                             LockedFiles =
                             [
-                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\03 Locked.flac", Size = 100 },
-                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\04 Locked Demo.flac", Size = 100 },
+                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\03 Artist Title Locked.flac", Size = 100 },
+                                new slskd.Search.File { Filename = @"Music\Artist Title\Album\04 Artist Title Locked Demo.flac", Size = 100 },
                             ],
                         },
                     ],
@@ -798,8 +798,8 @@ public class WishlistControllerTests : IDisposable
             .ReturnsAsync((
                 new List<slskd.Transfers.Transfer>
                 {
-                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Album\01 Song.flac" },
-                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Album\02 Song.flac" },
+                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Album\01 Artist Title Track Song.flac" },
+                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Album\02 Artist Title Track Song.flac" },
                 },
                 new List<string>()));
 
@@ -931,7 +931,7 @@ public class WishlistControllerTests : IDisposable
                     new Response
                     {
                         Username = "alice",
-                        Files = [new slskd.Search.File { Filename = @"Music\Artist Title\Album\01 Song.flac", Size = 100 }],
+                        Files = [new slskd.Search.File { Filename = @"Music\Artist Title\Album\01 Artist Title Track Song.flac", Size = 100 }],
                     },
                 ],
             });
@@ -1055,8 +1055,8 @@ public class WishlistControllerTests : IDisposable
                 Files =
                 [
                     new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\cover.jpg", Size = 50 },
-                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\01 Song.flac", Size = 100 },
-                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\02 Song.flac", Size = 200 },
+                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\01 Artist Title Track Song.flac", Size = 100 },
+                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\02 Artist Title Track Song.flac", Size = 200 },
                 ],
             },
         });
@@ -1082,7 +1082,7 @@ public class WishlistControllerTests : IDisposable
             .ReturnsAsync((
                 new List<slskd.Transfers.Transfer>
                 {
-                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Artist Title [FLAC]\02 Song.flac" },
+                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Artist Title [FLAC]\02 Artist Title Track Song.flac" },
                 },
                 new List<string>()));
         var options = new slskd.Options
@@ -1111,6 +1111,9 @@ public class WishlistControllerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Artist Title Original Mix", "track", "Artist Title")] // the original is matched by TrackTitleMatch
+    [InlineData("Artist - Title (Original Mix)", "track", "Artist - Title")]
+    [InlineData("Original Mix", "track", "Original Mix")]
     [InlineData("Artist Title album", "album", "Artist Title")]
     [InlineData("Artist Title ALBUM", "album", "Artist Title")]
     [InlineData("Artist Title album.", "album", "Artist Title")]
@@ -1173,9 +1176,9 @@ public class WishlistControllerTests : IDisposable
                 Files =
                 [
                     new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\cover.jpg", Size = 50 },
-                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\01 Song.flac", Size = 100 },
-                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\02 Song.flac", Size = 200 },
-                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\03 Song.flac", Size = 300 },
+                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\01 Artist Title Track Song.flac", Size = 100 },
+                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\02 Artist Title Track Song.flac", Size = 200 },
+                    new slskd.Search.File { Filename = @"Music\Artist Title [FLAC]\03 Artist Title Track Song.flac", Size = 300 },
                 ],
             },
             new()
@@ -1183,7 +1186,7 @@ public class WishlistControllerTests : IDisposable
                 Username = "bob",
                 HasFreeUploadSlot = true,
                 UploadSpeed = 1000,
-                Files = [new slskd.Search.File { Filename = @"Music\Artist Title single\01 Song.flac", Size = 100 }],
+                Files = [new slskd.Search.File { Filename = @"Music\Artist Title single\01 Artist Title Track Song.flac", Size = 100 }],
             },
         });
         var (service, enqueued) = CreateAutoDownloadService(searchService, new slskd.Options.WishlistOptions { Filter = ".flac", MaxDownloads = 1 });
@@ -1200,7 +1203,7 @@ public class WishlistControllerTests : IDisposable
             It.IsAny<Guid?>()));
         Assert.Equal("alice", Assert.Single(enqueued).Username);
         Assert.Equal(
-            new[] { "01 Song.flac", "02 Song.flac", "03 Song.flac" },
+            new[] { "01 Artist Title Track Song.flac", "02 Artist Title Track Song.flac", "03 Artist Title Track Song.flac" },
             enqueued.Single().Files.Select(f => Path.GetFileName(f.Replace('\\', '/'))).Order());
         await using var verifyContext = _contextFactory.CreateDbContext();
         var item = await verifyContext.WishlistItems.FindAsync(itemId);
@@ -1235,7 +1238,7 @@ public class WishlistControllerTests : IDisposable
                 [
                     new slskd.Search.File { Filename = @"Music\Artist Discography\1994 - First\cover.jpg", Size = 50 },
                     new slskd.Search.File { Filename = @"Music\Artist Discography\1994 - First\01 Intro.flac", Size = 100 },
-                    new slskd.Search.File { Filename = @"Music\Artist Discography\1994 - First\02 Song.flac", Size = 200 },
+                    new slskd.Search.File { Filename = @"Music\Artist Discography\1994 - First\02 Artist Title Track Song.flac", Size = 200 },
                     new slskd.Search.File { Filename = @"Music\Artist Discography\1996 - Second\CD1\01 Intro.flac", Size = 300 },
                 ],
             },
@@ -1246,8 +1249,8 @@ public class WishlistControllerTests : IDisposable
                 UploadSpeed = 1000,
                 Files =
                 [
-                    new slskd.Search.File { Filename = @"Music\Artist Discography (partial)\2001\01 Song.flac", Size = 100 },
-                    new slskd.Search.File { Filename = @"Music\Artist Discography (partial)\2001\02 Song.flac", Size = 100 },
+                    new slskd.Search.File { Filename = @"Music\Artist Discography (partial)\2001\01 Artist Title Track Song.flac", Size = 100 },
+                    new slskd.Search.File { Filename = @"Music\Artist Discography (partial)\2001\02 Artist Title Track Song.flac", Size = 100 },
                 ],
             },
         });
@@ -1268,7 +1271,7 @@ public class WishlistControllerTests : IDisposable
             new[]
             {
                 @"Music\Artist Discography\1994 - First\01 Intro.flac",
-                @"Music\Artist Discography\1994 - First\02 Song.flac",
+                @"Music\Artist Discography\1994 - First\02 Artist Title Track Song.flac",
                 @"Music\Artist Discography\1996 - Second\CD1\01 Intro.flac",
             },
             enqueued.Single().Files.Order());
@@ -1366,7 +1369,7 @@ public class WishlistControllerTests : IDisposable
             .ReturnsAsync((
                 new List<slskd.Transfers.Transfer>
                 {
-                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Album\01 Song.flac" },
+                    new() { Id = Guid.NewGuid(), Username = "alice", Filename = @"Music\Album\01 Artist Title Track Song.flac" },
                 },
                 new List<string>()));
 
@@ -1426,7 +1429,7 @@ public class WishlistControllerTests : IDisposable
                         new slskd.Search.File
                         {
                             BitRate = 128,
-                            Filename = @"Music\Artist Title Track\Album\128\01 Song.mp3",
+                            Filename = @"Music\Artist Title Track\Album\128\01 Artist Title Track Song.mp3",
                             Size = 100,
                         },
                     ],
@@ -1442,7 +1445,7 @@ public class WishlistControllerTests : IDisposable
                         new slskd.Search.File
                         {
                             BitRate = 320,
-                            Filename = @"Music\Artist Title Track\Album\320\01 Song.mp3",
+                            Filename = @"Music\Artist Title Track\Album\320\01 Artist Title Track Song.mp3",
                             Size = 100,
                         },
                     ],
@@ -1467,7 +1470,7 @@ public class WishlistControllerTests : IDisposable
             .ReturnsAsync((
                 new List<slskd.Transfers.Transfer>
                 {
-                    new() { Id = Guid.NewGuid(), Username = "high-quality-peer", Filename = @"Music\Album\320\01 Song.mp3" },
+                    new() { Id = Guid.NewGuid(), Username = "high-quality-peer", Filename = @"Music\Album\320\01 Artist Title Track Song.mp3" },
                 },
                 new List<string>()));
 
@@ -1521,13 +1524,13 @@ public class WishlistControllerTests : IDisposable
                     [
                         new slskd.Search.File
                         {
-                            Filename = @"Music\Artist Title Track\Album\01 Song.mp3",
+                            Filename = @"Music\Artist Title Track\Album\01 Artist Title Track Song.mp3",
                             Size = 1_000,
                             BitRate = 320,
                         },
                         new slskd.Search.File
                         {
-                            Filename = @"Music\Artist Title Track\Album\01 Song.flac",
+                            Filename = @"Music\Artist Title Track\Album\01 Artist Title Track Song.flac",
                             Size = 100,
                         },
                     ],
@@ -1552,7 +1555,7 @@ public class WishlistControllerTests : IDisposable
             .ReturnsAsync((
                 new List<slskd.Transfers.Transfer>
                 {
-                    new() { Id = Guid.NewGuid(), Username = "peer", Filename = @"Music\Album\01 Song.flac" },
+                    new() { Id = Guid.NewGuid(), Username = "peer", Filename = @"Music\Album\01 Artist Title Track Song.flac" },
                 },
                 new List<string>()));
 
@@ -1616,8 +1619,8 @@ public class WishlistControllerTests : IDisposable
                         UploadSpeed = 1000,
                         Files =
                         [
-                            new slskd.Search.File { Filename = @"Music\Artist Title Track\Album\01 Song.flac", Size = 100 },
-                            new slskd.Search.File { Filename = @"Music\Artist Title Track\Album\02 Song.flac", Size = 200 },
+                            new slskd.Search.File { Filename = @"Music\Artist Title Track\Album\01 Artist Title Track Song.flac", Size = 100 },
+                            new slskd.Search.File { Filename = @"Music\Artist Title Track\Album\02 Artist Title Track Song.flac", Size = 200 },
                         ],
                     },
                 ],

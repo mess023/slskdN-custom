@@ -633,6 +633,8 @@ public sealed class TransfersDbContextTests
             migrations[nameof(Z07162026_DownloadRequestSummaryIndexMigration)]);
         Assert.IsType<Z08032026_AutoReplaceAttemptsMigration>(
             migrations[nameof(Z08032026_AutoReplaceAttemptsMigration)]);
+        Assert.IsType<Z12012026_TransferNoAutoRetryMigration>(
+            migrations[nameof(Z12012026_TransferNoAutoRetryMigration)]);
         Assert.IsType<Z10112026_TransferLookupIndexesMigration>(
             migrations[nameof(Z10112026_TransferLookupIndexesMigration)]);
         Assert.IsType<Z10132026_DownloadRequestOriginMetadataMigration>(
@@ -685,6 +687,47 @@ public sealed class TransfersDbContextTests
             Assert.Contains("SearchId", columns);
             Assert.Contains("SearchText", columns);
             Assert.False(migration.NeedsToBeApplied());
+        }
+        finally
+        {
+            slskd.Tests.Unit.SqliteTestDatabase.ClearPool(connectionString);
+            System.IO.File.Delete(databasePath);
+        }
+    }
+
+    [Fact]
+    public void NoAutoRetryMigration_AddsIdempotentDefaultedColumn()
+    {
+        var databasePath = Path.Combine(Path.GetTempPath(), $"slskdn-no-auto-retry-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={databasePath}";
+
+        try
+        {
+            using (var connection = new SqliteConnection(connectionString))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "CREATE TABLE Transfers (Id TEXT PRIMARY KEY, Filename TEXT NOT NULL)";
+                command.ExecuteNonQuery();
+            }
+
+            var connectionStrings = new ConnectionStringDictionary(new() { [Database.Transfers] = connectionString });
+            var migration = new Z12012026_TransferNoAutoRetryMigration(connectionStrings);
+
+            Assert.True(migration.NeedsToBeApplied());
+            migration.Apply();
+            Assert.False(migration.NeedsToBeApplied());
+            migration.Apply();
+
+            using (var connection = new SqliteConnection(connectionString))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    "INSERT INTO Transfers (Id, Filename) VALUES ('transfer-1', 'track.flac'); " +
+                    "SELECT NoAutoRetry FROM Transfers WHERE Id = 'transfer-1';";
+                Assert.Equal(0L, command.ExecuteScalar());
+            }
         }
         finally
         {

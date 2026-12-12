@@ -45,5 +45,11 @@ namespace slskd.Transfers.Downloads
         ///     restart the same request forever after a process restart.
         /// </summary>
         public int AutoReplaceAttempts { get; init; }
+
+        /// <summary>
+        ///     True when automatic retry and automatic replacement must leave this download alone, because whoever
+        ///     queued it handles a failure itself (a track-mode wishlist item tries the next result of its search).
+        /// </summary>
+        public bool NoAutoRetry { get; init; }
     }
 }

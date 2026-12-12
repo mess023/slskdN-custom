@@ -27,7 +27,10 @@ namespace slskd.Wishlist
         // Folders whose content is still being downloaded. Matched as part of a folder name, so "slskd-incomplete" counts too.
         private static readonly string[] UnfinishedFolderMarkers = ["incomplete", "downloading"];
 
-        private static readonly Regex Word = new(@"[\p{L}\p{N}]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        /// <summary>
+        ///     A word: a run of letters and digits.
+        /// </summary>
+        internal static readonly Regex WordRegex = new(@"[\p{L}\p{N}]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         /// <summary>
         ///     True when the shared file at <paramref name="path"/> is a finished lossless copy of the track that
@@ -36,7 +39,9 @@ namespace slskd.Wishlist
         /// <param name="searchText">The item's search text, as sent to Soulseek.</param>
         /// <param name="path">The shared file's path; either separator.</param>
         /// <returns>Whether the file counts as already owned.</returns>
-        public static bool IsOwnedCopy(string? searchText, string? path)
+        /// <param name="extendedMix">True to look for the track's plain "Extended Mix" instead of the version the
+        /// search text names.</param>
+        public static bool IsOwnedCopy(string? searchText, string? path, bool extendedMix = false)
         {
             var segments = (path ?? string.Empty).Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
             if (segments.Length == 0 || IsInUnfinishedFolder(segments))
@@ -67,11 +72,9 @@ namespace slskd.Wishlist
             }
 
             // "Artist - Title (Live)" holds every word of "Artist Title", but it is another version of the track
-            return !WishlistService.EditionMismatchMarkers.Any(marker =>
-            {
-                var markerWords = Words(marker);
-                return markerWords.IsSubsetOf(found) && !markerWords.IsSubsetOf(wanted);
-            });
+            return extendedMix
+                ? TrackTitleMatch.IsExtendedMix(name[..dot])
+                : TrackTitleMatch.SameVersion(searchText, name[..dot]);
         }
 
         /// <summary>
@@ -94,6 +97,6 @@ namespace slskd.Wishlist
         ///     The words of a text: runs of letters and digits, lower-cased.
         /// </summary>
         internal static HashSet<string> Words(string? text)
-            => Word.Matches((text ?? string.Empty).ToLowerInvariant()).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
+            => WordRegex.Matches((text ?? string.Empty).ToLowerInvariant()).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
     }
 }

@@ -252,6 +252,13 @@ namespace slskd.Wishlist
                 !string.Equals(existing.Filter, item.Filter, StringComparison.Ordinal))
             {
                 existing.LastSearchedAt = null;
+                existing.RepeatSearchCount = 0;
+            }
+
+            // switched back on by hand: it may repeat its search once more
+            if (!existing.Enabled && item.Enabled)
+            {
+                existing.RepeatSearchCount = 0;
             }
 
             existing.SearchText = item.SearchText;
@@ -796,12 +803,10 @@ namespace slskd.Wishlist
                         continue;
                     }
 
-                    if (!await ShouldSearchInCycleAsync(item, context, cancellationToken))
+                    if (!await ProcessItemInCycleAsync(item, context, cancellationToken))
                     {
                         continue;
                     }
-
-                    await ExecuteWishlistSearchAsync(item, context, cancellationToken);
 
                     // Small delay between searches to avoid hammering the network
                     await Task.Delay(5000, cancellationToken);
@@ -829,10 +834,62 @@ namespace slskd.Wishlist
         }
 
         /// <summary>
-        ///     Number of track-mode downloads an item has had (<paramref name="Succeeded"/>) and still has under way
-        ///     (<paramref name="Pending"/>), read from the download requests it created.
+        ///     How the downloads of one slot of a track item stand, read from the download requests the item created:
+        ///     how many came in, how many are still under way, and whether one was given up on.
         /// </summary>
-        internal readonly record struct TrackDownloadState(int Succeeded, int Pending);
+        internal readonly record struct SlotDownloads(int Succeeded, int Pending, bool Failed)
+        {
+            /// <summary>Gets what counts against the download limit: what is in and what is under way.</summary>
+            public int Used => Succeeded + Pending;
+        }
+
+        /// <summary>
+        ///     How a track item's downloads stand. A plain search, which also takes the extended mix, has two slots
+        ///     that are counted apart; every other search has only the first.
+        /// </summary>
+        internal readonly record struct TrackDownloadState(SlotDownloads Original, SlotDownloads Extended)
+        {
+            public int Succeeded => Original.Succeeded + Extended.Succeeded;
+
+            public int Pending => Original.Pending + Extended.Pending;
+        }
+
+        /// <summary>
+        ///     What a track item with automatic downloads does next.
+        /// </summary>
+        internal enum TrackStep
+        {
+            /// <summary>Search the network (when the wait after an empty search allows it).</summary>
+            Search,
+
+            /// <summary>A download was given up on: take the next result of the last search.</summary>
+            NextResult,
+
+            /// <summary>A download is still under way.</summary>
+            Wait,
+
+            /// <summary>The item is done.</summary>
+            Done,
+        }
+
+        /// <summary>
+        ///     A track item's downloads and what follows from them.
+        /// </summary>
+        /// <param name="Step">What the item does next.</param>
+        /// <param name="Downloads">How its downloads stand.</param>
+        /// <param name="TwoSlots">True for a plain search, which also takes the extended mix.</param>
+        /// <param name="OriginalIn">True when the track the search names has come in.</param>
+        /// <param name="ExtendedIn">True when the extended mix is in: downloaded, or shared locally.</param>
+        /// <param name="OriginalNeedsNext">True when a download of the original was given up on and nothing replaces it yet.</param>
+        /// <param name="ExtendedNeedsNext">The same for the extended mix.</param>
+        internal readonly record struct TrackPlan(
+            TrackStep Step,
+            TrackDownloadState Downloads,
+            bool TwoSlots,
+            bool OriginalIn,
+            bool ExtendedIn,
+            bool OriginalNeedsNext,
+            bool ExtendedNeedsNext);
 
         /// <summary>
         ///     True while an item whose last search found nothing usable has to wait for its next background search.
@@ -861,6 +918,21 @@ namespace slskd.Wishlist
         private int TrackDownloadLimit(WishlistItem item) => Math.Min(item.MaxDownloads ?? 1, GlobalMaxDownloads);
 
         /// <summary>
+        ///     One item's turn in the background cycle.
+        /// </summary>
+        /// <returns>True when the item was acted on (searched, or its next result queued).</returns>
+        internal async Task<bool> ProcessItemInCycleAsync(WishlistItem item, WishlistDbContext context, CancellationToken cancellationToken)
+        {
+            if (!await ShouldSearchInCycleAsync(item, context, cancellationToken))
+            {
+                return false;
+            }
+
+            await ExecuteWishlistSearchAsync(item, context, cancellationToken, cycle: true);
+            return true;
+        }
+
+        /// <summary>
         ///     Decides, without using the network, whether the background cycle searches this item now. A track item
         ///     whose track is already in (shared locally, or downloaded) is switched off here.
         /// </summary>
@@ -870,7 +942,7 @@ namespace slskd.Wishlist
 
             if (item.SearchMode == "track")
             {
-                if (options.SkipOwned && await FindOwnedCopyAsync(item, cancellationToken) is { } owned)
+                if (options.SkipOwned && await FindOwnedCopyAsync(item, extendedMix: false, cancellationToken) is { } owned)
                 {
                     item.Enabled = false;
                     await context.SaveChangesAsync(cancellationToken);
@@ -880,19 +952,22 @@ namespace slskd.Wishlist
 
                 if (item.AutoDownload)
                 {
-                    var downloads = await GetTrackDownloadStateAsync(item.Id, cancellationToken);
-                    if (downloads.Succeeded >= TrackDownloadLimit(item))
+                    var plan = await GetTrackPlanAsync(item, cancellationToken);
+                    switch (plan.Step)
                     {
-                        item.Enabled = false;
-                        await context.SaveChangesAsync(cancellationToken);
-                        Log.Information("Wishlist item {Id} ({SearchText}) switched off: {Count} download(s) succeeded", item.Id, item.SearchText, downloads.Succeeded);
-                        return false;
-                    }
+                        case TrackStep.Done:
+                            item.Enabled = false;
+                            await context.SaveChangesAsync(cancellationToken);
+                            Log.Information("Wishlist item {Id} ({SearchText}) switched off: {Count} download(s) succeeded", item.Id, item.SearchText, plan.Downloads.Succeeded);
+                            return false;
 
-                    if (downloads.Pending > 0)
-                    {
-                        Log.Debug("Skipped wishlist search for {Id} ({SearchText}): its download is still under way", item.Id, item.SearchText);
-                        return false;
+                        case TrackStep.Wait:
+                            Log.Debug("Skipped wishlist search for {Id} ({SearchText}): its download is still under way", item.Id, item.SearchText);
+                            return false;
+
+                        case TrackStep.NextResult:
+                            // not a new search: the wait after an empty search does not apply
+                            return true;
                     }
                 }
             }
@@ -925,8 +1000,12 @@ namespace slskd.Wishlist
         ///     Looks for a finished lossless copy of a track item's track: first in the local shares, then among the
         ///     downloads that have come in since (the share index is only as fresh as the last scan).
         /// </summary>
+        /// <param name="item">The track item.</param>
+        /// <param name="extendedMix">True to look for the track's plain "Extended Mix" instead of the version the
+        /// item asks for.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>The file's name, or null when there is none (or when in doubt).</returns>
-        private async Task<string?> FindOwnedCopyAsync(WishlistItem item, CancellationToken cancellationToken)
+        private async Task<string?> FindOwnedCopyAsync(WishlistItem item, bool extendedMix, CancellationToken cancellationToken)
         {
             try
             {
@@ -937,7 +1016,7 @@ namespace slskd.Wishlist
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        if (!WishlistOwnership.IsOwnedCopy(item.SoulseekSearchText, file.Filename))
+                        if (!WishlistOwnership.IsOwnedCopy(item.SoulseekSearchText, file.Filename, extendedMix))
                         {
                             continue;
                         }
@@ -963,7 +1042,7 @@ namespace slskd.Wishlist
                 Log.Debug(ex, "Could not check the shares for an owned copy of {SearchText}: {Message}", item.SearchText, ex.Message);
             }
 
-            return await FindDownloadedCopyAsync(item, cancellationToken).ConfigureAwait(false);
+            return await FindDownloadedCopyAsync(item, extendedMix, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -972,7 +1051,7 @@ namespace slskd.Wishlist
         ///     contains every word of this item's search text. Without this the second of two such items fetches
         ///     the same track once more.
         /// </summary>
-        private async Task<string?> FindDownloadedCopyAsync(WishlistItem item, CancellationToken cancellationToken)
+        private async Task<string?> FindDownloadedCopyAsync(WishlistItem item, bool extendedMix, CancellationToken cancellationToken)
         {
             // any word narrows the query; all of them are checked afterwards. SQLite's LIKE ignores case for ASCII only.
             var words = WishlistOwnership.Words(item.SoulseekSearchText);
@@ -998,7 +1077,7 @@ namespace slskd.Wishlist
                     .ConfigureAwait(false);
 
                 return downloaded.FirstOrDefault(localFilename =>
-                    WishlistOwnership.IsOwnedCopy(item.SoulseekSearchText, localFilename) &&
+                    WishlistOwnership.IsOwnedCopy(item.SoulseekSearchText, localFilename, extendedMix) &&
                     !IsInIncompleteDirectory(localFilename) &&
                     System.IO.File.Exists(localFilename));
             }
@@ -1046,78 +1125,114 @@ namespace slskd.Wishlist
         }
 
         /// <summary>
-        ///     Reads how a track item's downloads stand. A download with nothing running whose last attempt ended
-        ///     longer ago than <see cref="DownloadSettleTime"/> is given up on: its request is closed as failed,
-        ///     which also stops the automatic retries for it, and the item is free to search again.
+        ///     Reads how a track item's downloads stand. A download with nothing running is given up on: its request
+        ///     is closed as failed, and the item is free to try another source. A download the item queued itself is
+        ///     given up on at once, because nothing retries it. One from before that (which the automatic retries
+        ///     still handle) only when its last attempt ended longer ago than <see cref="DownloadSettleTime"/>.
         /// </summary>
-        private async Task<TrackDownloadState> GetTrackDownloadStateAsync(Guid itemId, CancellationToken cancellationToken)
+        private async Task<TrackDownloadState> GetTrackDownloadStateAsync(WishlistItem item, CancellationToken cancellationToken)
         {
+            var itemId = item.Id;
+            var twoSlots = TrackTitleMatch.AllowsExtendedMix(item.SearchText);
+
             try
             {
                 await using var context = TransfersContextFactory.CreateDbContext();
 
-                var requests = await context.DownloadRequests
+                var read = () => context.DownloadRequests
                     .AsNoTracking()
                     .Where(request => request.WishlistItemId == itemId)
-                    .Select(request => new { request.Id, request.State, request.CreatedAt })
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                    .Select(request => new { request.Id, request.State, request.CreatedAt, request.OriginalFilename })
+                    .ToListAsync(cancellationToken);
 
-                var succeeded = requests.Count(request => request.State == DownloadRequestState.Completed);
+                var requests = await read().ConfigureAwait(false);
                 var open = requests.Where(request => request.State == DownloadRequestState.Active).ToList();
-                if (open.Count == 0)
+                if (open.Count > 0)
                 {
-                    return new TrackDownloadState(succeeded, 0);
-                }
+                    var openIds = open.Select(request => request.Id).ToList();
+                    var attempts = (await context.Transfers
+                        .AsNoTracking()
+                        .Where(transfer => transfer.RequestId.HasValue && openIds.Contains(transfer.RequestId.Value))
+                        .Select(transfer => new
+                        {
+                            RequestId = transfer.RequestId!.Value,
+                            transfer.Id,
+                            transfer.State,
+                            transfer.EndedAt,
+                            transfer.NoAutoRetry,
+                            WaitingSince = transfer.EnqueuedAt ?? transfer.RequestedAt,
+                        })
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false))
+                        .ToLookup(attempt => attempt.RequestId);
 
-                var openIds = open.Select(request => request.Id).ToList();
-                var attempts = (await context.Transfers
-                    .AsNoTracking()
-                    .Where(transfer => transfer.RequestId.HasValue && openIds.Contains(transfer.RequestId.Value))
-                    .Select(transfer => new { RequestId = transfer.RequestId!.Value, transfer.State, transfer.EndedAt })
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false))
-                    .ToLookup(attempt => attempt.RequestId);
-
-                var settledBefore = DateTime.UtcNow - DownloadSettleTime();
-                var givenUp = new List<Guid>();
-                foreach (var request in open)
-                {
-                    var own = attempts[request.Id].ToList();
-                    var running = own.Any(attempt => !attempt.State.HasFlag(TransferStates.Completed));
-
-                    // a request whose attempts were all pruned counts from its creation
-                    var lastActivity = own.Count == 0 ? request.CreatedAt : own.Max(attempt => attempt.EndedAt ?? DateTime.MinValue);
-
-                    if (!running && lastActivity < settledBefore)
+                    var now = DateTime.UtcNow;
+                    var settledBefore = now - DownloadSettleTime();
+                    var queueTimeoutHours = OptionsMonitor.CurrentValue.AutoReplace.QueueTimeoutHours;
+                    var givenUp = new List<Guid>();
+                    foreach (var request in open)
                     {
-                        givenUp.Add(request.Id);
+                        var own = attempts[request.Id].ToList();
+                        var running = own.Where(attempt => !attempt.State.HasFlag(TransferStates.Completed)).ToList();
+
+                        // Automatic replacement leaves these downloads alone, so one that keeps waiting in a peer's
+                        // queue is cancelled here. It still counts as under way now; the next look gives up on it.
+                        // ponytail: a peer that is busy sending us other files is not spared, unlike in auto-replace.
+                        foreach (var waiting in running.Where(attempt =>
+                            attempt.NoAutoRetry &&
+                            queueTimeoutHours > 0 &&
+                            attempt.State == (TransferStates.Queued | TransferStates.Remotely) &&
+                            now - attempt.WaitingSince >= TimeSpan.FromHours(queueTimeoutHours)))
+                        {
+                            Log.Information("Cancelling a download of wishlist item {Id} that waited in a peer's queue for over {Hours} hours", itemId, queueTimeoutHours);
+                            DownloadService.TryCancel(waiting.Id);
+                        }
+
+                        // a request whose attempts were all pruned counts from its creation
+                        var lastActivity = own.Count == 0 ? request.CreatedAt : own.Max(attempt => attempt.EndedAt ?? DateTime.MinValue);
+                        var retriedByNobody = own.Count > 0 && own.All(attempt => attempt.NoAutoRetry);
+
+                        if (running.Count == 0 && (retriedByNobody || lastActivity < settledBefore))
+                        {
+                            givenUp.Add(request.Id);
+                        }
+                    }
+
+                    if (givenUp.Count > 0)
+                    {
+                        // Checked again in the same statement: a new attempt may have been queued since the read
+                        // above. A request with an attempt running is not given up, and counts as still under way.
+                        var closed = await context.DownloadRequests
+                            .Where(request => givenUp.Contains(request.Id) && request.State == DownloadRequestState.Active)
+                            .Where(request => !context.Transfers.Any(transfer =>
+                                transfer.RequestId == request.Id &&
+                                (transfer.State & TransferStates.Completed) != TransferStates.Completed))
+                            .ExecuteUpdateAsync(
+                                setter => setter
+                                    .SetProperty(request => request.State, DownloadRequestState.Failed)
+                                    .SetProperty(request => request.CompletedAt, DateTime.UtcNow),
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                        if (closed > 0)
+                        {
+                            Log.Information("Gave up on {Count} failed download(s) of wishlist item {Id}; the item tries another source", closed, itemId);
+                            requests = await read().ConfigureAwait(false);
+                        }
                     }
                 }
 
-                var closed = 0;
-                if (givenUp.Count > 0)
+                SlotDownloads Slot(bool extended)
                 {
-                    // Checked again in the same statement: auto-retry may have queued a new attempt since the read
-                    // above. A request with an attempt running is not given up, and counts as still under way.
-                    closed = await context.DownloadRequests
-                        .Where(request => givenUp.Contains(request.Id) && request.State == DownloadRequestState.Active)
-                        .Where(request => !context.Transfers.Any(transfer =>
-                            transfer.RequestId == request.Id &&
-                            (transfer.State & TransferStates.Completed) != TransferStates.Completed))
-                        .ExecuteUpdateAsync(
-                            setter => setter
-                                .SetProperty(request => request.State, DownloadRequestState.Failed)
-                                .SetProperty(request => request.CompletedAt, DateTime.UtcNow),
-                            cancellationToken)
-                        .ConfigureAwait(false);
-                    if (closed > 0)
-                    {
-                        Log.Information("Gave up on {Count} failed download(s) of wishlist item {Id}; the item searches again", closed, itemId);
-                    }
+                    var own = requests
+                        .Where(request => (twoSlots && TrackTitleMatch.IsExtendedMixFile(request.OriginalFilename)) == extended)
+                        .ToList();
+                    return new SlotDownloads(
+                        own.Count(request => request.State == DownloadRequestState.Completed),
+                        own.Count(request => request.State == DownloadRequestState.Active),
+                        own.Any(request => request.State == DownloadRequestState.Failed));
                 }
 
-                return new TrackDownloadState(succeeded, open.Count - closed);
+                return new TrackDownloadState(Slot(extended: false), Slot(extended: true));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1127,8 +1242,116 @@ namespace slskd.Wishlist
             {
                 // Not knowing must not lead to a second download: treat the item as busy and look again next cycle.
                 Log.Warning(ex, "Could not read the download state of wishlist item {Id}; not downloading for it this cycle: {Message}", itemId, ex.Message);
-                return new TrackDownloadState(0, 1);
+                return new TrackDownloadState(new SlotDownloads(0, 1, false), default);
             }
+        }
+
+        /// <summary>
+        ///     Reads a track item's downloads and decides what it does next.
+        /// </summary>
+        /// <remarks>
+        ///     The item is done once the track its search names is in. A plain search also takes the extended mix:
+        ///     while that one is under way, or still has results to try, the item stays on. When only the extended
+        ///     mix was found and has come in, the item is done too; an extended mix that was merely shared locally
+        ///     does not end it, it then searches for the original alone.
+        /// </remarks>
+        private async Task<TrackPlan> GetTrackPlanAsync(WishlistItem item, CancellationToken cancellationToken)
+        {
+            var downloads = await GetTrackDownloadStateAsync(item, cancellationToken);
+            var twoSlots = TrackTitleMatch.AllowsExtendedMix(item.SearchText);
+
+            var originalIn = downloads.Original.Succeeded > 0 && downloads.Succeeded >= TrackDownloadLimit(item);
+            var extendedDownloaded = downloads.Extended.Succeeded > 0;
+            var extendedIn = twoSlots && (extendedDownloaded ||
+                (OptionsMonitor.CurrentValue.Wishlist.SkipOwned && await FindOwnedCopyAsync(item, extendedMix: true, cancellationToken) != null));
+
+            var originalNeedsNext = downloads.Original.Failed && !originalIn && downloads.Original.Pending == 0;
+            var extendedNeedsNext = twoSlots && downloads.Extended.Failed && !extendedIn && downloads.Extended.Pending == 0;
+
+            var step =
+                originalNeedsNext || extendedNeedsNext ? TrackStep.NextResult
+                : downloads.Pending > 0 ? TrackStep.Wait
+                : originalIn || extendedDownloaded ? TrackStep.Done
+                : TrackStep.Search;
+
+            return new TrackPlan(step, downloads, twoSlots, originalIn, extendedIn, originalNeedsNext, extendedNeedsNext);
+        }
+
+        /// <summary>
+        ///     For a track item one of whose downloads was given up on: queues the next best result of its last
+        ///     search, without searching the network. The source that failed is left out, so this walks down the
+        ///     results in ranking order, one per cycle and per slot.
+        /// </summary>
+        /// <remarks>
+        ///     When no result is left, the item repeats its search once. When the results of that search are used up
+        ///     as well, it is switched off. The extended mix never brings about a search of its own: once the track
+        ///     itself is in and the extended mix has no result left, the item is done.
+        /// </remarks>
+        /// <returns>False when the item has to search the network now; true when this cycle is done for it.</returns>
+        private async Task<bool> TryTakeNextResultAsync(WishlistItem item, WishlistDbContext context, CancellationToken cancellationToken)
+        {
+            if (item.SearchMode != "track" || !item.AutoDownload)
+            {
+                return false;
+            }
+
+            var plan = await GetTrackPlanAsync(item, cancellationToken);
+            if (plan.Step != TrackStep.NextResult)
+            {
+                return false;
+            }
+
+            var lastSearchId = item.LastSearchId;
+            var last = lastSearchId.HasValue
+                ? await SearchService.FindAsync(search => search.Id == lastSearchId.Value, includeResponses: true)
+                : null;
+
+            var queued = 0;
+            if (last?.Responses?.Any() == true)
+            {
+                var ignoredResults = await context.WishlistIgnoredResults
+                    .Where(rule => rule.WishlistItemId == item.Id)
+                    .ToListAsync(cancellationToken);
+                IReadOnlySet<string> blockedUsers = UserBlockService == null
+                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    : await UserBlockService.GetBlockedUsernamesAsync(cancellationToken);
+
+                if (plan.OriginalNeedsNext)
+                {
+                    queued += (await AutoDownloadBestResultsAsync(last, item, ignoredResults, blockedUsers, plan.Downloads.Original.Used, cancellationToken)).EnqueuedCount;
+                }
+
+                if (plan.ExtendedNeedsNext)
+                {
+                    queued += (await AutoDownloadBestResultsAsync(last, item, ignoredResults, blockedUsers, plan.Downloads.Extended.Used, cancellationToken, extendedMixSlot: true)).EnqueuedCount;
+                }
+            }
+
+            if (queued > 0)
+            {
+                item.TotalDownloadCount += queued;
+                await context.SaveChangesAsync(cancellationToken);
+                Log.Information("Wishlist item {Id} ({SearchText}) queued the next result of its last search after a failed download", item.Id, item.SearchText);
+                return true;
+            }
+
+            if (plan.Downloads.Pending > 0)
+            {
+                return true;
+            }
+
+            if (plan.OriginalIn || item.RepeatSearchCount > 0)
+            {
+                item.Enabled = false;
+                await context.SaveChangesAsync(cancellationToken);
+                Log.Information("Wishlist item {Id} ({SearchText}) switched off: every result it could download has failed", item.Id, item.SearchText);
+                return true;
+            }
+
+            item.RepeatSearchCount++;
+            await context.SaveChangesAsync(cancellationToken);
+            Log.Information("Wishlist item {Id} ({SearchText}) has no result left to try; it repeats its search once", item.Id, item.SearchText);
+            return false;
         }
 
         /// <summary>
@@ -1141,12 +1364,16 @@ namespace slskd.Wishlist
             try
             {
                 await using var context = TransfersContextFactory.CreateDbContext();
+
+                // an attempt that a restart cut short says nothing about its source: that source may be taken again
+                var shutdown = Application.ApplicationShutdownTransferExceptionMessage;
                 var sources = await context.Transfers
                     .AsNoTracking()
                     .Where(transfer => context.DownloadRequests.Any(request =>
                         request.Id == transfer.RequestId &&
                         request.WishlistItemId == itemId &&
                         request.State == DownloadRequestState.Failed))
+                    .Where(transfer => transfer.Exception != shutdown)
                     .Select(transfer => new { transfer.Username, transfer.Filename })
                     .ToListAsync(cancellationToken)
                     .ConfigureAwait(false);
@@ -1167,7 +1394,8 @@ namespace slskd.Wishlist
         private async Task<SlskdSearch?> ExecuteWishlistSearchAsync(
             WishlistItem item,
             WishlistDbContext context,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool cycle = false)
         {
             // A second search of an item whose search is still running would only duplicate network traffic
             // and could enqueue the same release from two peers, so it is skipped.
@@ -1179,6 +1407,12 @@ namespace slskd.Wishlist
 
             try
             {
+                // The background cycle first walks down the results it already has; "search now" always searches.
+                if (cycle && await TryTakeNextResultAsync(item, context, cancellationToken))
+                {
+                    return null;
+                }
+
                 return await SearchItemAsync(item, context, cancellationToken);
             }
             finally
@@ -1247,7 +1481,9 @@ namespace slskd.Wishlist
                 item.Filter,
                 ignoredResults,
                 blockedUsers,
-                GlobalFilter);
+                GlobalFilter,
+                trackMode: item.SearchMode == "track",
+                extendedMix: TrackTitleMatch.AllowsExtendedMix(item.SearchText));
 
             // Update wishlist item stats
             item.LastSearchedAt = DateTime.UtcNow;
@@ -1281,60 +1517,73 @@ namespace slskd.Wishlist
 
             // Re-read state after the search completes so disabling an item while
             // the network search is in flight cannot enqueue stale results.
-            if (autoDownloadState.Enabled && autoDownloadState.AutoDownload && searchWithResponses?.Responses?.Any() == true)
+            var isTrack = item.SearchMode == "track";
+            var hasResponses = searchWithResponses?.Responses?.Any() == true;
+            if (!autoDownloadState.Enabled || !autoDownloadState.AutoDownload || searchWithResponses == null)
+            {
+                return searchWithResponses ?? search;
+            }
+
+            var queued = 0;
+            if (isTrack)
             {
                 // A track item stays on until a download has actually succeeded, not merely been queued: a failed
-                // download must not leave it switched off with nothing in. What it already has and what is still
+                // download must not leave it switched off with nothing in. What a slot already has and what is still
                 // under way count against its limit, so a search never queues a second copy next to the first.
-                var isTrack = item.SearchMode == "track";
-                var trackDownloads = isTrack ? await GetTrackDownloadStateAsync(item.Id, cancellationToken) : default;
-
-                if (isTrack && trackDownloads.Succeeded >= TrackDownloadLimit(item))
+                var plan = await GetTrackPlanAsync(item, cancellationToken);
+                if (plan.Step == TrackStep.Done)
                 {
                     item.Enabled = false;
                     await context.SaveChangesAsync(cancellationToken);
-                    Log.Information("Wishlist item {Id} switched off: {Count} download(s) succeeded", item.Id, trackDownloads.Succeeded);
-                    return searchWithResponses ?? search;
+                    Log.Information("Wishlist item {Id} switched off: {Count} download(s) succeeded", item.Id, plan.Downloads.Succeeded);
+                    return searchWithResponses;
                 }
 
-                var downloadResult = await AutoDownloadBestResultsAsync(
-                    searchWithResponses,
-                    item,
-                    ignoredResults,
-                    blockedUsers,
-                    trackDownloads.Succeeded + trackDownloads.Pending,
-                    cancellationToken);
-                if (downloadResult.EnqueuedCount > 0)
+                if (hasResponses && !plan.OriginalIn)
                 {
-                    item.TotalDownloadCount += downloadResult.EnqueuedCount;
+                    queued += (await AutoDownloadBestResultsAsync(searchWithResponses, item, ignoredResults, blockedUsers, plan.Downloads.Original.Used, cancellationToken)).EnqueuedCount;
+                }
 
-                    if (isTrack)
-                    {
-                        Log.Information(
-                            "Wishlist item {Id} queued {Count} file(s); it stays on until a download has succeeded",
-                            item.Id,
-                            downloadResult.EnqueuedCount);
-                    }
-                    else
-                    {
-                        // Album and discography items queue one complete folder and are done.
-                        item.Enabled = false;
-                        Log.Information(
-                            "Wishlist item {Id} disabled after queueing its {Mode} ({Count} file(s))",
-                            item.Id,
-                            item.SearchMode,
-                            downloadResult.EnqueuedCount);
-                    }
+                // A plain track search also takes the best "Extended Mix" from the same results, as a second slot. It
+                // is never searched for on its own, and not at all once the extended mix is in.
+                if (hasResponses && plan.TwoSlots && !plan.ExtendedIn)
+                {
+                    queued += (await AutoDownloadBestResultsAsync(searchWithResponses, item, ignoredResults, blockedUsers, plan.Downloads.Extended.Used, cancellationToken, extendedMixSlot: true)).EnqueuedCount;
+                }
 
+                if (queued == 0 && plan.ExtendedIn && !plan.OriginalIn && plan.Downloads.Pending == 0 &&
+                    !searchWithResponses.State.HasFlag(SearchStates.Errored) && !searchWithResponses.State.HasFlag(SearchStates.Cancelled))
+                {
+                    item.Enabled = false;
                     await context.SaveChangesAsync(cancellationToken);
-                    Log.Information(
-                        "Wishlist item {Id} enqueued {Count} download(s)",
-                        item.Id,
-                        downloadResult.EnqueuedCount);
+                    Log.Information("Wishlist item {Id} switched off: its extended mix is in and the search found no original to download", item.Id);
+                    return searchWithResponses;
+                }
+
+                if (queued > 0)
+                {
+                    Log.Information("Wishlist item {Id} queued {Count} file(s); it stays on until a download has succeeded", item.Id, queued);
+                }
+            }
+            else if (hasResponses)
+            {
+                queued = (await AutoDownloadBestResultsAsync(searchWithResponses, item, ignoredResults, blockedUsers, 0, cancellationToken)).EnqueuedCount;
+                if (queued > 0)
+                {
+                    // Album and discography items queue one complete folder and are done.
+                    item.Enabled = false;
+                    Log.Information("Wishlist item {Id} disabled after queueing its {Mode} ({Count} file(s))", item.Id, item.SearchMode, queued);
                 }
             }
 
-            return searchWithResponses ?? search;
+            if (queued > 0)
+            {
+                item.TotalDownloadCount += queued;
+                await context.SaveChangesAsync(cancellationToken);
+                Log.Information("Wishlist item {Id} enqueued {Count} download(s)", item.Id, queued);
+            }
+
+            return searchWithResponses;
         }
 
         private async Task<WishlistDownloadResult> AutoDownloadBestResultsAsync(
@@ -1343,7 +1592,8 @@ namespace slskd.Wishlist
             IReadOnlyCollection<WishlistIgnoredResult> ignoredResults,
             IReadOnlySet<string> blockedUsers,
             int trackDownloadsUsed,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool extendedMixSlot = false)
         {
             try
             {
@@ -1365,7 +1615,10 @@ namespace slskd.Wishlist
                 var globalResultFileFilter = CreateSearchResultFileFilter(GlobalFilter);
                 var fileFilter = WishlistSearchPolicy.CreateResultFileFilter(
                     item.SoulseekSearchText,
-                    file => itemResultFileFilter(file) && globalResultFileFilter(file));
+                    file => itemResultFileFilter(file) && globalResultFileFilter(file) &&
+                        (mode != "track" || (extendedMixSlot
+                            ? TrackTitleMatch.AcceptsExtendedMix(item.SoulseekSearchText, file.Filename)
+                            : TrackTitleMatch.Accepts(item.SoulseekSearchText, file.Filename))));
                 var alreadyDownloaded = await GetRecentlyCompletedTrackKeysAsync(item.SoulseekSearchText, cancellationToken)
                     .ConfigureAwait(false);
                 var failedSources = await GetFailedSourcesAsync(wishlistItemId, cancellationToken).ConfigureAwait(false);
@@ -1415,9 +1668,13 @@ namespace slskd.Wishlist
                 Func<string, string> groupDirectory = isDiscography ? GetDiscographyRoot : GetParentDirectory;
                 var filterTerms = ParseFilterTerms(filter);
                 var editionExpectation = BuildEditionExpectation(item);
+
+                // A track is one file: its lossless candidates are ranked across every peer and folder at once.
+                // Album and discography folders keep the ranking they had.
+                var trackRanking = mode == "track" ? TrackLosslessRanking.Create(candidates) : null;
                 var groupPlans = candidates
                     .GroupBy(c => (c.Username, Dir: groupDirectory(c.Filename)))
-                    .Select(group => BuildGroupPlan(group.Key, group, filterTerms, remainingDownloads, editionExpectation, keepEveryPath: isDiscography))
+                    .Select(group => BuildGroupPlan(group.Key, group, filterTerms, remainingDownloads, editionExpectation, keepEveryPath: isDiscography, trackRanking))
                     .ToList();
                 var ranked = await RankingService.RankSourcesAsync(
                     groupPlans.Select(plan => plan.Representative),
@@ -1524,6 +1781,7 @@ namespace slskd.Wishlist
                         Length = c.Length,
                         WishlistItemId = wishlistItemId,
                         DestinationDirectory = item.DestinationDirectory, // a job's target directory; null = default
+                        NoAutoRetry = mode == "track", // a failed track is followed up here, with the next result
                     })
                     .Take(isDiscography ? int.MaxValue : Math.Min(finalRemainingDownloads, MaximumAutomaticDownloadsPerSearch))
                     .ToList();
@@ -1582,13 +1840,14 @@ namespace slskd.Wishlist
             WishlistFilterTerms filterTerms,
             int remainingDownloads,
             WishlistEditionExpectation? edition,
-            bool keepEveryPath = false)
+            bool keepEveryPath = false,
+            TrackLosslessRanking? trackRanking = null)
         {
             // A discography spans folders, so tracks are told apart by full path instead of by name.
             var rankedPerTrack = candidates
                 .GroupBy(candidate => keepEveryPath ? candidate.Filename : GetTrackIdentity(candidate), StringComparer.OrdinalIgnoreCase)
                 .Select(group => group
-                    .Select(candidate => (Candidate: candidate, Quality: GetQualityKey(candidate, filterTerms)))
+                    .Select(candidate => (Candidate: candidate, Quality: trackRanking?.GetQualityKey(candidate) ?? GetQualityKey(candidate, filterTerms)))
                     .OrderByDescending(ranked => ranked.Quality)
                     .First())
                 .ToList();
@@ -1662,8 +1921,7 @@ namespace slskd.Wishlist
 
         // Version/edition markers that make a candidate suspect unless Lidarr's own release
         // title/disambiguation (or the Wishlist search text) already carries the same term.
-        // internal: WishlistOwnership also refuses these versions as "already owned"
-        internal static readonly string[] EditionMismatchMarkers =
+        private static readonly string[] EditionMismatchMarkers =
         [
             "session", "sessions", "live", "acoustic", "unplugged", "remix", "remixes",
             "karaoke", "instrumental", "instrumentals", "demo", "demos", "rehearsal",
@@ -1954,18 +2212,23 @@ namespace slskd.Wishlist
             string filter,
             IReadOnlyCollection<WishlistIgnoredResult> ignoredResults,
             IReadOnlySet<string> blockedUsers,
-            string globalFilter = "")
+            string globalFilter = "",
+            bool trackMode = false,
+            bool extendedMix = false)
         {
             if (search?.Responses == null)
             {
                 return new WishlistHitStats(0, 0, 0, 0, 0);
             }
 
+            // a track item counts only the hits it may download: with only remixes on offer it has found nothing
             var itemFileFilter = CreateSearchResultFileFilter(filter);
             var globalFileFilter = CreateSearchResultFileFilter(globalFilter);
             var fileFilter = WishlistSearchPolicy.CreateResultFileFilter(
                 searchText,
-                file => itemFileFilter(file) && globalFileFilter(file));
+                file => itemFileFilter(file) && globalFileFilter(file) &&
+                    (!trackMode || TrackTitleMatch.Accepts(searchText, file.Filename) ||
+                        (extendedMix && TrackTitleMatch.AcceptsExtendedMix(searchText, file.Filename))));
             var visible = 0;
             var hiddenLocked = 0;
             var filteredOut = 0;

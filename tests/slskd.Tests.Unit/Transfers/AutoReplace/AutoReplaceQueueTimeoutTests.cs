@@ -41,6 +41,18 @@ public class AutoReplaceQueueTimeoutTests
     }
 
     [Fact]
+    public void GetStuckDownloads_LeavesDownloadsAloneWhoseOwnerTriesTheNextSourceItself()
+    {
+        // a track-mode wishlist item follows up its own downloads, failed or waiting
+        var hanger = Queued("slow-peer", hoursAgo: 13);
+        hanger.NoAutoRetry = true;
+        var failed = new SlskdTransfer { Id = Guid.NewGuid(), Username = "gone", Filename = "Artist - Other.flac", State = TransferStates.Completed | TransferStates.Errored, NoAutoRetry = true };
+        using var service = CreateService(queueTimeoutHours: 12, out _, failed, hanger);
+
+        Assert.Empty(service.GetStuckDownloads());
+    }
+
+    [Fact]
     public void GetStuckDownloads_WithTimeoutZero_NeverTreatsAQueuedDownloadAsStuck()
     {
         var hanger = Queued("slow-peer", hoursAgo: 500);

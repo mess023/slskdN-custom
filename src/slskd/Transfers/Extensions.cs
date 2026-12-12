@@ -38,6 +38,7 @@ namespace slskd.Transfers
                 LocalFilename = transfer.LocalFilename,
                 Attempts = transfer.Attempts,
                 AutoReplaceAttempts = transfer.AutoReplaceAttempts,
+                NoAutoRetry = transfer.NoAutoRetry,
                 NextAttemptAt = transfer.NextAttemptAt,
                 State = t.State,
                 RequestedAt = transfer.RequestedAt,

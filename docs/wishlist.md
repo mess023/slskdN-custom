@@ -29,10 +29,24 @@ were queued:
 - While its download is under way the item stays enabled but is not searched, and "search now" does not queue a
   second copy.
 - When the download has come in, the item is disabled at the next scheduler cycle.
-- When the download fails and nothing has been running for a while, the download request is closed as failed and
-  the item searches again for another source. "A while" is 30 minutes, or twice
-  `auto_retry.retry_delay_seconds + auto_retry.check_interval_seconds` when that is longer, so auto-retry gets its
-  turn first.
+- When the download fails, the item follows it up itself, at its next turn in the scheduler cycle:
+  1. The download request is closed as failed and the item queues the **next best result of the same search**,
+     in the same ranking order and leaving out the peer that failed. No new search goes out. This repeats, one
+     result per cycle, until a download succeeds or no result is left.
+  2. When no result is left, the item **repeats its search once** and walks down those results the same way.
+  3. When those are used up as well, the item is **switched off**. Switching it back on, or changing its search
+     text or filter, allows one more repeat.
+
+  A download that a restart cut short is not counted against its source: the same result is queued again.
+  "Search now" always searches the network and does not use up the repeat.
+
+Automatic retry (`auto_retry`) and automatic replacement (`auto_replace`) leave the downloads of a track item
+alone, so the next source is always the item's own next result, never one from a search of their own. A download
+of a track item that waits in a peer's queue for longer than `auto_replace.queue_timeout_hours` is cancelled by
+the item and then counts as failed. Album and discography items, and downloads you start yourself, keep automatic
+retry and replacement as before. A download that an older version queued for a track item is still retried
+automatically; the item gives up on it once nothing has been running for 30 minutes, or twice
+`auto_retry.retry_delay_seconds + auto_retry.check_interval_seconds` when that is longer.
 
 An item that was disabled by an older version after a download that never arrived is not picked up by itself:
 enable it again and it follows the rules above.
@@ -151,6 +165,54 @@ wishlist:
 
 Environment variables: `WISHLIST_FILTER`, `WISHLIST_MAX_DOWNLOADS`.
 
+### Which file a track item downloads
+
+For a track item (neither album nor discography mode) a result is only downloaded when it is the track asked for:
+
+- **The title is in the file name itself.** Folder names do not count, with one exception: the artist may be left
+  out of the file name when a folder names exactly that artist (`Artist` or `Artist - Album`). A folder never
+  supplies words of the title, so `Everybody.flac` in a folder called `Alarma` is not a match for "Space Motion
+  Alarma".
+- **The version is the one asked for.** A search without a version ("Artist Title", or "Artist Title Original
+  Mix") accepts files without a version and files named `Original Mix`; it rejects every remix, edit, rework, dub,
+  VIP, live, acoustic, instrumental, acapella, radio edit, club mix, extended mix, remaster and the like, also one
+  by the artist itself. A search with a version ("Artist Title Franky Rizardo Remix", "Artist Title Extended Mix")
+  accepts only files with that same version. "Original Mix" is left out of the text sent to Soulseek, because many
+  originals do not spell it out.
+
+A rejected result is never downloaded, also not when nothing else is on offer: the item stays enabled and searches
+again later. The same two checks apply to replacement sources (auto-replace and auto-retry) and to the "already
+owned" check.
+
+**Original and Extended Mix.** A search without any version (and without "Original Mix" in it) takes two files from
+the same results: the best original (no version, or `Original Mix`) and the best plain `Extended Mix`. A remix in its
+extended version (`Somebody Remix (Extended Mix)`) is a remix and is rejected. Each of the two follows up a failed
+download with the next result of the same search, as described under "Auto-Disable Behavior" above. The item is done once
+the original has come in and the extended mix has come in too, has no result left to try, or was never found. The
+extended mix is never searched for on its own:
+
+- When only the extended mix was found and has come in, the item is done; it does not search for the original again.
+- When every result of one of the two has failed while the original is not in, the item repeats its search once,
+  for whatever is still missing. When the original is in, a failed extended mix does not bring about another search.
+- An original that is already owned (shared locally or downloaded) switches the item off without searching. An
+  extended mix that is shared locally does not: the item searches for the original alone, and is done when that
+  search finds none.
+
+A search with "Original Mix" takes only the original, a search with "Extended Mix" only the extended mix. Each download
+keeps its own version when it is replaced.
+
+The results that pass are ranked together, across all peers and folders:
+
+1. A FLAC or ALAC only goes before AIFF/AIF/WAV when it is shown to be of higher quality: its bit depth and sample
+   rate are both at least those of the best uncompressed result, and one of them is higher than both that result and
+   16 bit / 44.1 kHz. An unknown bit depth or sample rate counts as 16 bit / 44.1 kHz.
+2. AIFF/AIF/WAV before FLAC/ALAC.
+3. The largest file.
+
+So a 24-bit/96 kHz FLAC wins from a 16-bit AIFF, but a 16-bit FLAC, or one of unknown quality, does not. Lossy
+results (`.mp3`, `.m4a` and the like) always come after every lossless one. Album and discography items keep their
+own ranking of complete folders.
+
 ### Searching less for what is not there, and not for what you already have
 
 ```yaml
@@ -175,9 +237,9 @@ is searched or downloaded, when a shared file meets all of these:
 - no folder on its path has "incomplete" or "downloading" in its name, and it is not inside the configured
   incomplete directory;
 - its own file name, not a folder name, contains every word of the search text as a whole word;
-- its file name names no other version than the search text asks for: `(Live)`, `(Remix)`, `(Radio Edit)`,
-  `(Acoustic)`, `(Instrumental)` and the like only count when the search text contains that word too. The same
-  check applies to the real path on disk, not only to the shared name.
+- its file name names the same version as the search text (see "Which file a track item downloads"): a remix,
+  edit, extended mix, remaster and the like only counts when the search text asks for that version. The rule on
+  folders for unfinished downloads applies to the real path on disk, not only to the shared name.
 
 Every doubt counts as "not owned", because a wrong match would keep the track from ever being downloaded: a search
 text of one word, or one with an exclusion (`-live`), `OR` or a quoted phrase, is never matched this way. The share

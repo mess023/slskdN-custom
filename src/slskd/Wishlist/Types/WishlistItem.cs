@@ -153,6 +153,13 @@ namespace slskd.Wishlist
         public Guid? LastSearchId { get; set; }
 
         /// <summary>
+        ///     Gets or sets how many times a track item has repeated its search because every result it could
+        ///     download had failed. It does so once; when the results of that search are used up too, the item is
+        ///     switched off. Switching the item back on, or changing its search, starts the count again.
+        /// </summary>
+        public int RepeatSearchCount { get; set; }
+
+        /// <summary>
         ///     Gets or sets the date/time the user last viewed search results for this item.
         /// </summary>
         public DateTime? LastViewedAt { get; set; }
@@ -204,7 +211,12 @@ namespace slskd.Wishlist
                 return ("discography", rest + " discography");
             }
 
-            return ("track", text);
+            // "Original Mix" asks for the original, which many files do not spell out: Soulseek matches every word, so
+            // it is left out of the search and the original is told apart from versions by TrackTitleMatch instead.
+            var withoutOriginal = System.Text.RegularExpressions.Regex.Replace(
+                text, @"[\(\[]?\boriginal\s+(?:mix|version)\b[\)\]]?", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            withoutOriginal = System.Text.RegularExpressions.Regex.Replace(withoutOriginal, @"\s+", " ").Trim().TrimEnd('-', ' ');
+            return ("track", withoutOriginal.Length > 0 ? withoutOriginal : text);
 
             static bool IsPunctuation(char c) => char.IsPunctuation(c) || char.IsSymbol(c);
 

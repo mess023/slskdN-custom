@@ -98,6 +98,28 @@ public class AutoReplaceFormatTests
         Assert.Empty(await FindAsync(wanted, ("flac-peer", @"Shared\Hidden Empire - Hot Girls Hot Boys.flac", 20_000_000L, 195)));
     }
 
+    [Fact]
+    public async Task FindAlternativesAsync_AnotherVersionOrAnotherTrackInTheRightFolder_IsNeverAReplacement()
+    {
+        var wanted = new FindAlternativeRequest
+        {
+            Username = "original",
+            Filename = @"Music\Artist - Title.wav",
+            Size = Wav,
+            Length = 300,
+            Threshold = 40,
+        };
+
+        var offered = await FindAsync(
+            wanted,
+            ("remix-peer", @"Shared\Artist - Title (Somebody Remix).wav", 50_100_000L, 300),
+            ("edit-peer", @"Shared\Artist - Title (Radio Edit).wav", 49_900_000L, 300),
+            ("folder-peer", @"Artist - Title\Other Song.wav", 50_200_000L, 300),
+            ("good-peer", @"Stuff\Artist - Title.wav", 50_050_000L, 300));
+
+        Assert.Equal(new[] { "good-peer" }, offered.Select(candidate => candidate.Username));
+    }
+
     private static async Task<List<AlternativeCandidate>> FindAsync(FindAlternativeRequest wanted, params (string Username, string Filename, long Size, int Length)[] results)
     {
         var searchService = new Mock<ISearchService>();

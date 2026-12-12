@@ -484,6 +484,11 @@ retry budget is persisted with the transfer history, and failed rows remain
 available for manual review. The legacy `transfers.download.auto_replace_*`
 aliases remain accepted for existing configurations.
 
+Neither auto-replace nor download auto-retry touches the downloads of a
+track-mode wishlist item: such an item follows up a failed download itself, with
+the next result of its own search (see [wishlist.md](wishlist.md)). Album and
+discography items and manually started downloads are handled as described here.
+
 A download that keeps waiting in a peer's queue (`Queued, Remotely`) for
 `queue_timeout_hours` is treated as stuck as well. The wait is counted from the
 moment the request first stood in that peer's queue, across restarts: a restart

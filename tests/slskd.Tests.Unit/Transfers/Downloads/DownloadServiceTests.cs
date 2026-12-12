@@ -1647,6 +1647,8 @@ public partial class DownloadServiceTests
         var rejected = CreateFailedDownload("frank", "rejected.flac", now.AddHours(-4));
         rejected.State = TransferStates.Completed | TransferStates.Rejected;
         var tooRecent = CreateFailedDownload("grace", "recent.flac", now.AddMinutes(-5));
+        var followedUpByItsOwner = CreateFailedDownload("ivan", "wishlist-track.flac", now.AddHours(-4));
+        followedUpByItsOwner.NoAutoRetry = true;
         var upload = CreateFailedDownload("heidi", "upload.flac", now.AddHours(-4));
         upload = new slskd.Transfers.Transfer
         {
@@ -1663,7 +1665,7 @@ public partial class DownloadServiceTests
         await using (var context = new TransfersDbContext(options))
         {
             await context.Database.EnsureCreatedAsync();
-            context.Transfers.AddRange(oldest, newer, removed, succeeded, cancelled, rejected, tooRecent, upload);
+            context.Transfers.AddRange(oldest, newer, removed, succeeded, cancelled, rejected, tooRecent, followedUpByItsOwner, upload);
             await context.SaveChangesAsync();
         }
 

@@ -337,6 +337,7 @@ namespace slskd.Transfers.AutoReplace
             var exclusions = OptionsMonitor.CurrentValue?.Filters.Download.Exclude ?? Array.Empty<string>();
             var stuckDownloads = Transfers.Downloads
                 .List(t => StuckStates.Any(s => t.State == s))
+                .Where(download => !download.NoAutoRetry) // its owner tries the next source itself
                 .Where(download => !DownloadFilter.IsExcluded(download.Filename, exclusions))
                 .ToList();
 
@@ -347,7 +348,7 @@ namespace slskd.Transfers.AutoReplace
             var waiting = queueTimeoutHours > 0
                 ? Transfers.Downloads
                     .List(t => t.State == QueuedRemotely)
-                    .Where(download => download.State == QueuedRemotely && known.Add(download.Id))
+                    .Where(download => download.State == QueuedRemotely && !download.NoAutoRetry && known.Add(download.Id))
                     .Where(download => !DownloadFilter.IsExcluded(download.Filename, exclusions))
                     .ToList()
                 : new List<SlskdTransfer>();
@@ -646,8 +647,9 @@ namespace slskd.Transfers.AutoReplace
                     return (candidates, SearchBudgetExceeded: false);
                 }
 
-                // Get expected extension
+                // Get expected extension, and the wanted file's own name ("Artist - Title (Version)")
                 var expectedExt = GetExtension(request.Filename)?.ToLowerInvariant();
+                var wantedTitle = CleanTrackTitle(request.Filename);
                 foreach (var response in searchWithResponses.Responses)
                 {
                     // Skip the original source
@@ -678,6 +680,14 @@ namespace slskd.Transfers.AutoReplace
                         }
 
                         if (!IsPlausibleFilenameMatch(expectedMatchTokens, file.Filename))
+                        {
+                            continue;
+                        }
+
+                        // the same track in the same version: the title in the file name itself (not only in a
+                        // folder name) and no other remix, edit or the like
+                        if (!slskd.Wishlist.TrackTitleMatch.TitleInFilename(wantedTitle, file.Filename) ||
+                            !slskd.Wishlist.TrackTitleMatch.SameVersion(wantedTitle, CleanTrackTitle(file.Filename)))
                         {
                             continue;
                         }
