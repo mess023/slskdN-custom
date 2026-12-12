@@ -312,6 +312,8 @@
 #      succeeded: 1440 # 1 day, in minutes
 #      errored: 20160 # 2 weeks, in minutes
 #      cancelled: 5
+#      rejected: 1440 # 1 day, in minutes
+#      timed_out: 1440 # 1 day, in minutes
 #  files:
 #    complete: 20160 # 2 weeks, in minutes
 #    incomplete: 43200 # 30 days, in minutes

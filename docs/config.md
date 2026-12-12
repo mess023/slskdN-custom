@@ -1318,6 +1318,8 @@ retention:
       succeeded: 1440 # 1 day
       errored: 20160 # 2 weeks 
       cancelled: 5
+      rejected: 1440 # 1 day
+      timed_out: 1440 # 1 day
   files:
     complete: 20160 # 2 weeks
     incomplete: 43200 # 30 days
@@ -1336,6 +1338,10 @@ retention:
 | `--retention-transfers-download-succeeded` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_SUCCEEDED` | Age limit for successful downloads, in minutes |
 | `--retention-transfers-download-errored` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_ERRORED` | Age limit for errored downloads, in minutes |
 | `--retention-transfers-download-cancelled` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_CANCELLED` | Age limit for cancelled downloads, in minutes |
+| `--retention-transfers-download-rejected` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_REJECTED` | Age limit for downloads rejected by the remote user, in minutes |
+| `--retention-transfers-download-timed-out` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_TIMED_OUT` | Age limit for timed out downloads, in minutes |
+
+Errored, cancelled, rejected and timed out downloads default to 1440 minutes (1 day); succeeded downloads are kept unless a limit is set.
 | `--retention-files-complete` | `SLSKD_RETENTION_FILES_COMPLETE` | Age limit for completed files on disk, in minutes |
 | `--retention-files-incomplete` | `SLSKD_RETENTION_FILES_INCOMPLETE` | Age limit for incomplete files on disk, in minutes |
 | `--retention-logs` | `SLSKD_RETENTION_LOGS` | Age limit for application logs, in days (minimum 2) |

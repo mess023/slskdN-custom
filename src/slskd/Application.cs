@@ -2241,6 +2241,8 @@ namespace slskd
                 PruneDownload(options.Transfers.Download.Succeeded, TransferStates.Succeeded);
                 PruneDownload(options.Transfers.Download.Cancelled, TransferStates.Cancelled);
                 PruneDownload(options.Transfers.Download.Errored, TransferStates.Errored);
+                PruneDownload(options.Transfers.Download.Rejected, TransferStates.Rejected);
+                PruneDownload(options.Transfers.Download.TimedOut, TransferStates.TimedOut);
 
                 if (options.Transfers.Removed.HasValue)
                 {

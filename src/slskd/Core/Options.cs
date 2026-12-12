@@ -2721,7 +2721,7 @@ namespace slskd
                     [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_ERRORED")]
                     [Description("time to retain errored downloads, in minutes")]
                     [Range(5, maximum: int.MaxValue)]
-                    public int? Errored { get; init; } = null;
+                    public int? Errored { get; init; } = 1440;
 
                     /// <summary>
                     ///     Gets the time to retain cancelled transfers, in minutes.
@@ -2730,7 +2730,25 @@ namespace slskd
                     [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_CANCELLED")]
                     [Description("time to retain cancelled downloads, in minutes")]
                     [Range(5, maximum: int.MaxValue)]
-                    public int? Cancelled { get; init; } = null;
+                    public int? Cancelled { get; init; } = 1440;
+
+                    /// <summary>
+                    ///     Gets the time to retain transfers rejected by the remote user, in minutes.
+                    /// </summary>
+                    [Argument(default, "retention-transfers-download-rejected")]
+                    [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_REJECTED")]
+                    [Description("time to retain rejected downloads, in minutes")]
+                    [Range(5, maximum: int.MaxValue)]
+                    public int? Rejected { get; init; } = 1440;
+
+                    /// <summary>
+                    ///     Gets the time to retain timed out transfers, in minutes.
+                    /// </summary>
+                    [Argument(default, "retention-transfers-download-timed-out")]
+                    [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_TIMED_OUT")]
+                    [Description("time to retain timed out downloads, in minutes")]
+                    [Range(5, maximum: int.MaxValue)]
+                    public int? TimedOut { get; init; } = 1440;
                 }
             }
 

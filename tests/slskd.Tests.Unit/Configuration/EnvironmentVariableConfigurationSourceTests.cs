@@ -101,6 +101,8 @@ public sealed class EnvironmentVariableConfigurationSourceTests
         Set("RETENTION_TRANSFERS_DOWNLOAD_SUCCEEDED", "90");
         Set("RETENTION_TRANSFERS_DOWNLOAD_ERRORED", "100");
         Set("RETENTION_TRANSFERS_DOWNLOAD_CANCELLED", "110");
+        Set("RETENTION_TRANSFERS_DOWNLOAD_REJECTED", "112");
+        Set("RETENTION_TRANSFERS_DOWNLOAD_TIMED_OUT", "114");
         Set("RETENTION_FILES_COMPLETE", "120");
         Set("RETENTION_FILES_INCOMPLETE", "130");
         Set("RETENTION_LOGS", "15");
@@ -132,6 +134,8 @@ public sealed class EnvironmentVariableConfigurationSourceTests
             Assert.Equal(90, options.Retention.Transfers.Download.Succeeded);
             Assert.Equal(100, options.Retention.Transfers.Download.Errored);
             Assert.Equal(110, options.Retention.Transfers.Download.Cancelled);
+            Assert.Equal(112, options.Retention.Transfers.Download.Rejected);
+            Assert.Equal(114, options.Retention.Transfers.Download.TimedOut);
             Assert.Equal(120, options.Retention.Files.Complete);
             Assert.Equal(130, options.Retention.Files.Incomplete);
             Assert.Equal(15, options.Retention.Logs);
@@ -143,6 +147,18 @@ public sealed class EnvironmentVariableConfigurationSourceTests
                 Environment.SetEnvironmentVariable(name, value);
             }
         }
+    }
+
+    [Fact]
+    public void FailedDownloadRetention_DefaultsToOneDay()
+    {
+        var download = new slskd.Options().Retention.Transfers.Download;
+
+        Assert.Null(download.Succeeded);
+        Assert.Equal(1440, download.Errored);
+        Assert.Equal(1440, download.Cancelled);
+        Assert.Equal(1440, download.Rejected);
+        Assert.Equal(1440, download.TimedOut);
     }
 
     [Fact]
