@@ -1163,6 +1163,30 @@ public class TransfersControllerTests
             Times.Once);
     }
 
+    [Fact]
+    public void CancelDownloadAsync_IsACancelByTheUser()
+    {
+        // a download the user cancels is not followed by another source
+        var download = new SlskdTransfer
+        {
+            Id = Guid.NewGuid(),
+            Username = "alice",
+            Direction = TransferDirection.Download,
+            Filename = @"Music	rack.flac",
+            State = TransferStates.Queued | TransferStates.Remotely,
+        };
+        var downloads = new Mock<IDownloadService>();
+        downloads
+            .Setup(service => service.Find(It.IsAny<Expression<Func<SlskdTransfer, bool>>>()))
+            .Returns(download);
+        var controller = CreateController(downloads: downloads);
+
+        Assert.IsType<NoContentResult>(controller.CancelDownloadAsync("alice", download.Id.ToString()));
+
+        downloads.Verify(service => service.TryCancelByUser(download.Id), Times.Once);
+        downloads.Verify(service => service.TryCancel(It.IsAny<Guid>()), Times.Never);
+    }
+
     private static Mock<IHubContext<TransfersHub>> CreateHubMock(out Mock<IClientProxy> clientProxy)
     {
         clientProxy = new Mock<IClientProxy>();

@@ -140,7 +140,7 @@ function cellContent(transfer, key) {
 const Row = React.memo(({ index, style, ...data }) => {
   useInterfaceLanguage();
   const {
-    onCancel, onRemove, onRetry, onOpenRequest,
+    onCancel, onRemove, onRetry, onOpenRequest, onToggleKeepWaiting,
     onSelectionChange, selectedKeys, transfers,
     cols: columnOrder, widths, direction,
   } = data;
@@ -306,6 +306,15 @@ const Row = React.memo(({ index, style, ...data }) => {
             }
            {...interfaceTextProps("Retry this failed transfer.")}/>
         )}
+        {direction === 'download' && cancellable && onToggleKeepWaiting && (
+          <Popup
+            content={interfaceText("Keep waiting: this download is not cancelled after the queue timeout. For a wishlist download, a second source may download next to it after that time; the first to finish is kept.")}
+            position="top center"
+            trigger={
+              <Button active={Boolean(transfer.keepWaiting)} aria-label={interfaceText("Keep waiting")} color={transfer.keepWaiting ? 'blue' : undefined} icon="hourglass half" onClick={() => onToggleKeepWaiting(transfer)} size="mini" toggle style={{ fontSize: '0.65rem', padding: '2px 6px' }}  {...interfaceTextProps("Keep waiting")}/>
+            }
+           {...interfaceTextProps("Keep waiting: this download is not cancelled after the queue timeout. For a wishlist download, a second source may download next to it after that time; the first to finish is kept.")}/>
+        )}
         {cancellable && (
           <Popup
             content={interfaceText("Cancel this transfer while it is in progress or queued.")}
@@ -343,6 +352,7 @@ const TransferTable = ({
   onRemove, onRemoveSelected,
   onRetry, onRetrySelected,
   onOpenRequest,
+  onToggleKeepWaiting,
   onSelectAll,
   onSelectionChange,
   selectedFiles, selectedKeys,
@@ -486,13 +496,13 @@ const TransferTable = ({
   const allSelected = sorted.length > 0 && sorted.every((t) => selectedKeys.has(transferKey(t)));
 
   const itemData = useMemo(() => ({
-    onCancel, onRemove, onRetry, onOpenRequest,
+    onCancel, onRemove, onRetry, onOpenRequest, onToggleKeepWaiting,
     onSelectionChange, selectedKeys,
     transfers: sorted,
     direction,
     regionalLocale,
     cols: keys, widths: colState.widths,
-  }), [onCancel, onRemove, onRetry, onOpenRequest, onSelectionChange, selectedKeys, sorted, direction, regionalLocale, keys, colState.widths]);
+  }), [onCancel, onRemove, onRetry, onOpenRequest, onToggleKeepWaiting, onSelectionChange, selectedKeys, sorted, direction, regionalLocale, keys, colState.widths]);
 
   const gridRef = useRef(null);
   const [gridHeight, setGridHeight] = useState(400);

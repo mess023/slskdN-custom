@@ -215,6 +215,26 @@ namespace slskd.Transfers.Downloads
         bool TryCancel(Guid id);
 
         /// <summary>
+        ///     Cancels the download matching the specified <paramref name="id"/> at the user's request. It ends with
+        ///     <see cref="DownloadService.CancelledByUserMessage"/>, so that no other source is tried for it.
+        /// </summary>
+        /// <param name="id">The unique identifier for the download.</param>
+        /// <returns>A value indicating whether the download was successfully cancelled.</returns>
+        bool TryCancelByUser(Guid id);
+
+        /// <summary>
+        ///     Soft-removes the failed downloads that are given up on (see <see cref="DownloadService.IsGivenUp"/>):
+        ///     those whose restarts at the same peer ran out, and any that failed before this rule existed.
+        /// </summary>
+        /// <returns>The number of downloads removed.</returns>
+        int RemoveGivenUpDownloads();
+
+        /// <summary>
+        ///     Raised when a failed download is given up on and soft-removed, with the download as it is then.
+        /// </summary>
+        event Action<Transfer>? DownloadGivenUp;
+
+        /// <summary>
         ///     Fails the download matching the specified <paramref name="id"/> with the specified <paramref name="exception"/>,
         ///     and sets the final state accordingly.
         /// </summary>
@@ -229,10 +249,18 @@ namespace slskd.Transfers.Downloads
         bool TryFail(Guid id, Exception exception);
 
         /// <summary>
-        ///     Updates the specified <paramref name="transfer"/>.
+        ///     Updates the specified <paramref name="transfer"/>. <see cref="Transfer.KeepWaiting"/> is left as it is.
         /// </summary>
         /// <param name="transfer">The transfer to update.</param>
         void Update(Transfer transfer);
+
+        /// <summary>
+        ///     Switches <see cref="Transfer.KeepWaiting"/> of the download matching the specified <paramref name="id"/>.
+        /// </summary>
+        /// <param name="id">The unique identifier for the download.</param>
+        /// <param name="keepWaiting">The new value.</param>
+        /// <returns>False when no such download exists.</returns>
+        bool SetKeepWaiting(Guid id, bool keepWaiting);
 
         /// <summary>
         ///     Cancels active downloads and waits for in-flight background tasks to unwind.
@@ -247,6 +275,26 @@ namespace slskd.Transfers.Downloads
     /// </summary>
     public class DownloadService : IDownloadService
     {
+        /// <summary>
+        ///     The error a download cancelled by the user ends with.
+        /// </summary>
+        public const string CancelledByUserMessage = "Cancelled by the user";
+
+        /// <summary>
+        ///     How long a download whose peer is unavailable is restarted at that peer, from its first such failure.
+        /// </summary>
+        internal static readonly TimeSpan RestartWindow = TimeSpan.FromHours(2);
+
+        private static readonly string[] PeerUnavailableMessages =
+        [
+            "appears to be offline",
+            "Remote connection closed",
+            "Connection reset by peer",
+            "Failed to establish a direct or indirect message connection",
+            "Failed to establish a direct or indirect transfer connection",
+            "Download reported as failed by remote client",
+        ];
+
         private readonly EventHandler<ClockEventArgs> _cleanupEnqueueSemaphoresHandler;
         private bool _disposed;
 
@@ -296,6 +344,9 @@ namespace slskd.Transfers.Downloads
         private ConcurrentDictionary<Guid, CancellationTokenSource> CancellationTokens { get; } = new ConcurrentDictionary<Guid, CancellationTokenSource>();
         private ConcurrentDictionary<Guid, Task> ActiveDownloadTasks { get; } = new ConcurrentDictionary<Guid, Task>();
         private ConcurrentDictionary<Guid, Task> ActiveEnqueueTasks { get; } = new ConcurrentDictionary<Guid, Task>();
+
+        // downloads the user cancelled that have not ended yet
+        private ConcurrentDictionary<Guid, byte> UserCancellations { get; } = new ConcurrentDictionary<Guid, byte>();
 
         // ponytail: one lock for every request that gets a further attempt (retries and replacements, a few a minute);
         // a lock per request id if that ever contends
@@ -686,7 +737,7 @@ namespace slskd.Transfers.Downloads
                                     (no awaits in between) and released in the finally below.
                                 */
                                 Monitor.Enter(RequestContinuationSync, ref holdsContinuationLock);
-                                var blockedBy = GetRequestContinuationBlocker(context, resolvedRequestId);
+                                var blockedBy = GetRequestContinuationBlocker(context, resolvedRequestId, file.BesideWaiting);
                                 if (blockedBy is not null)
                                 {
                                     Log.Information("Ignoring retry of {Filename} from {Username}; download request {RequestId} {Reason}",
@@ -789,6 +840,9 @@ namespace slskd.Transfers.Downloads
                                 StartOffset = 0, // todo: maybe implement resumeable downloads?
                                 AutoReplaceAttempts = file.AutoReplaceAttempts,
                                 NoAutoRetry = file.NoAutoRetry,
+
+                                // a retry of the same file from the same peer is still the download that was marked
+                                KeepWaiting = existingFilenameRecords?.Any(record => record.KeepWaiting && record.RequestId == resolvedRequestId) == true,
                                 RequestedAt = DateTime.UtcNow,
                                 State = TransferStates.Queued | TransferStates.Locally,
                                 BitRate = file.BitRate,
@@ -1229,7 +1283,6 @@ namespace slskd.Transfers.Downloads
                     (transfer.State & TransferStates.Cancelled) != TransferStates.Cancelled &&
                     (transfer.State & TransferStates.Rejected) != TransferStates.Rejected)
                 .Where(transfer => transfer.EndedAt.HasValue && transfer.EndedAt.Value < endedBefore)
-                .Where(transfer => !transfer.NoAutoRetry) // its owner tries the next source itself
                 .OrderBy(transfer => transfer.EndedAt)
                 .ThenBy(transfer => transfer.Id)
                 .Select(transfer => new Transfer
@@ -1243,6 +1296,7 @@ namespace slskd.Transfers.Downloads
                     State = transfer.State,
                     EndedAt = transfer.EndedAt,
                     AutoReplaceAttempts = transfer.AutoReplaceAttempts,
+                    NoAutoRetry = transfer.NoAutoRetry,
                     Length = transfer.Length,
                 });
 
@@ -1559,8 +1613,10 @@ namespace slskd.Transfers.Downloads
             {
                 t.EndedAt = DateTime.UtcNow;
                 t.State = TransferStates.Completed | TransferStates.Cancelled;
-                t.Exception = new OperationCanceledException().Message;
+                t.Exception = UserCancellations.TryRemove(id, out _) ? CancelledByUserMessage : new OperationCanceledException().Message;
+                t.Removed = true; // a cancelled download is given up on at once
                 Update(t);
+                RaiseGivenUp(t);
                 return true;
             }
 
@@ -1619,9 +1675,22 @@ namespace slskd.Transfers.Downloads
                 };
             }
 
+            if (UserCancellations.TryRemove(id, out _) && t.State.HasFlag(TransferStates.Cancelled))
+            {
+                t.Exception = CancelledByUserMessage;
+            }
+
+            var givenUp = !t.Removed && IsGivenUp(t, () => SameFileAttempts(t), RestartsFailedDownloads, DateTime.UtcNow);
+            t.Removed |= givenUp;
+
             try
             {
                 Update(t);
+
+                if (givenUp)
+                {
+                    RaiseGivenUp(t);
+                }
 
                 // Raise failure event for ranking history tracking
                 EventBus.Raise(new Events.DownloadFileFailedEvent
@@ -1650,7 +1719,13 @@ namespace slskd.Transfers.Downloads
         /// <summary>
         ///     Says why a new attempt may not be added to the specified request, or null when it may.
         /// </summary>
-        private static string? GetRequestContinuationBlocker(TransfersDbContext context, Guid requestId)
+        /// <param name="context">The database context.</param>
+        /// <param name="requestId">The request to continue.</param>
+        /// <param name="besideWaiting">
+        ///     True when the new attempt may run next to attempts that keep waiting in a peer's queue
+        ///     (<see cref="DownloadEnqueueRequest.BesideWaiting"/>).
+        /// </param>
+        private static string? GetRequestContinuationBlocker(TransfersDbContext context, Guid requestId, bool besideWaiting = false)
         {
             // transfers from before requests existed have no request row; there is nothing to check for those
             var state = context.DownloadRequests
@@ -1667,6 +1742,7 @@ namespace slskd.Transfers.Downloads
             var attemptRunning = context.Transfers
                 .AsNoTracking()
                 .Where(t => t.Direction == TransferDirection.Download && t.RequestId == requestId)
+                .Where(t => !(besideWaiting && t.KeepWaiting && t.State == (TransferStates.Queued | TransferStates.Remotely)))
                 .Any(t => (t.State & TransferStates.Completed) != TransferStates.Completed);
 
             return attemptRunning ? "already has an attempt running" : null;
@@ -1758,7 +1834,205 @@ namespace slskd.Transfers.Downloads
             using var context = ContextFactory.CreateDbContext();
 
             context.Update(transfer);
+
+            // a running download is updated from the copy it holds; that copy must not undo a switch made since, nor
+            // bring back a download that was removed since
+            context.Entry(transfer).Property(t => t.KeepWaiting).IsModified = false;
+            if (!transfer.Removed)
+            {
+                context.Entry(transfer).Property(t => t.Removed).IsModified = false;
+            }
             context.SaveChanges();
+        }
+
+        /// <inheritdoc/>
+        public bool SetKeepWaiting(Guid id, bool keepWaiting)
+        {
+            using var context = ContextFactory.CreateDbContext();
+
+            return context.Transfers
+                .Where(t => t.Id == id && t.Direction == TransferDirection.Download)
+                .ExecuteUpdate(setter => setter
+                    .SetProperty(t => t.KeepWaiting, keepWaiting)
+                    .SetProperty(t => t.UpdatedAt, DateTime.UtcNow)) > 0;
+        }
+
+        /// <inheritdoc/>
+        public event Action<Transfer>? DownloadGivenUp;
+
+        /// <inheritdoc/>
+        public bool TryCancelByUser(Guid id)
+        {
+            UserCancellations[id] = 0;
+            if (TryCancel(id))
+            {
+                return true;
+            }
+
+            UserCancellations.TryRemove(id, out _);
+            return false;
+        }
+
+        /// <inheritdoc/>
+        public int RemoveGivenUpDownloads()
+        {
+            var now = DateTime.UtcNow;
+            List<Transfer> givenUp;
+            using (var context = ContextFactory.CreateDbContext())
+            {
+                var failed = context.Transfers
+                    .AsNoTracking()
+                    .Where(t => t.Direction == TransferDirection.Download && !t.Removed)
+                    .Where(t =>
+                        (t.State & TransferStates.Completed) == TransferStates.Completed &&
+                        (t.State & TransferStates.Succeeded) != TransferStates.Succeeded)
+                    .ToList();
+                if (failed.Count == 0)
+                {
+                    return 0;
+                }
+
+                var requestIds = failed.Where(t => t.RequestId.HasValue).Select(t => t.RequestId!.Value).Distinct().ToList();
+                var attempts = context.Transfers
+                    .AsNoTracking()
+                    .Where(t => t.Direction == TransferDirection.Download && t.RequestId.HasValue && requestIds.Contains(t.RequestId.Value))
+                    .ToList();
+
+                givenUp = failed
+                    .Where(t => IsGivenUp(
+                        t,
+                        () => attempts.Where(a => a.Id != t.Id && a.RequestId == t.RequestId && a.Username == t.Username && a.Filename == t.Filename).ToList(),
+                        RestartsFailedDownloads,
+                        now))
+                    .ToList();
+                if (givenUp.Count == 0)
+                {
+                    return 0;
+                }
+
+                var ids = givenUp.Select(t => t.Id).ToList();
+                context.Transfers
+                    .Where(t => ids.Contains(t.Id) && !t.Removed)
+                    .ExecuteUpdate(setter => setter
+                        .SetProperty(t => t.Removed, true)
+                        .SetProperty(t => t.UpdatedAt, now));
+            }
+
+            Log.Information("Removed {Count} failed download(s) that are given up on", givenUp.Count);
+            foreach (var transfer in givenUp)
+            {
+                transfer.Removed = true;
+                RaiseGivenUp(transfer);
+            }
+
+            return givenUp.Count;
+        }
+
+        /// <summary>
+        ///     True when a failed download is given up on (soft-removed) now. One that timed out is restarted once at
+        ///     the same peer, and given up on when that times out too. One whose peer was unavailable (what the web UI
+        ///     shows as "Peer unavailable") is restarted at the same peer for <see cref="RestartWindow"/> from its first
+        ///     such failure. Anything else is given up on at once, as is everything when automatic retries are off
+        ///     (nothing would restart it). One cut short by a shutdown is left for a restart for <see cref="RestartWindow"/>
+        ///     after it ended.
+        /// </summary>
+        /// <param name="failed">The failed download.</param>
+        /// <param name="sameFile">Reads the other attempts of the same request for the same file at the same peer.</param>
+        /// <param name="restarts">True when automatic retries restart failed downloads.</param>
+        /// <param name="now">The current time.</param>
+        internal static bool IsGivenUp(Transfer failed, Func<IEnumerable<Transfer>> sameFile, bool restarts, DateTime now)
+        {
+            // one cut short by a shutdown is left for a restart, but not forever: nothing restarts it when automatic
+            // retries are off or it is not an audio file
+            if (failed.Exception == Application.ApplicationShutdownTransferExceptionMessage)
+            {
+                return now - (failed.EndedAt ?? now) >= RestartWindow;
+            }
+
+            static bool Restartable(Transfer attempt)
+                => attempt.State.HasFlag(TransferStates.TimedOut) ||
+                    (attempt.State.HasFlag(TransferStates.Errored) && IsPeerUnavailable(attempt.Exception));
+
+            if (!Restartable(failed) || !restarts)
+            {
+                return true;
+            }
+
+            // attempts from before a long gap belong to an earlier time the file was asked for
+            var earlier = sameFile()
+                .Where(attempt => attempt.State.HasFlag(TransferStates.Completed) && Restartable(attempt))
+                .Where(attempt => attempt.EndedAt >= failed.RequestedAt - RestartWindow)
+                .ToList();
+
+            if (failed.State.HasFlag(TransferStates.TimedOut) && earlier.Any(attempt => attempt.State.HasFlag(TransferStates.TimedOut)))
+            {
+                return true;
+            }
+
+            var firstFailedAt = earlier.Select(attempt => attempt.EndedAt ?? now).Append(failed.EndedAt ?? now).Min();
+            return now - firstFailedAt >= RestartWindow;
+        }
+
+        /// <summary>
+        ///     True when a download's error says its peer could not be reached: the errors the web UI shows as "Peer
+        ///     unavailable" (src/web/src/lib/transfers.js keeps the same list).
+        /// </summary>
+        internal static bool IsPeerUnavailable(string? exception)
+            => exception != null && PeerUnavailableMessages.Any(message => exception.Contains(message, StringComparison.Ordinal));
+
+        private bool RestartsFailedDownloads => OptionsMonitor.CurrentValue?.Global?.Download?.AutoRetry?.Enabled == true;
+
+        private List<Transfer> SameFileAttempts(Transfer failed)
+        {
+            using var context = ContextFactory.CreateDbContext();
+            return context.Transfers
+                .AsNoTracking()
+                .Where(t => t.Direction == TransferDirection.Download && t.Id != failed.Id)
+                .Where(t => t.RequestId == failed.RequestId && t.Username == failed.Username && t.Filename == failed.Filename)
+                .ToList();
+        }
+
+        private void RaiseGivenUp(Transfer transfer)
+        {
+            try
+            {
+                DownloadGivenUp?.Invoke(transfer);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "A handler of a given-up download failed: {Message}", ex.Message);
+            }
+        }
+
+        /// <summary>
+        ///     Cancels the attempts of a request that still run next to the one that just came in. A download that
+        ///     keeps waiting in a peer's queue can have a second source running next to it; one copy is enough.
+        /// </summary>
+        /// <returns>The number of attempts cancelled.</returns>
+        internal int CancelOtherAttempts(Guid requestId, Guid succeededId)
+        {
+            List<Transfer> others;
+            using (var context = ContextFactory.CreateDbContext())
+            {
+                others = context.Transfers
+                    .AsNoTracking()
+                    .Where(t => t.Direction == TransferDirection.Download && t.RequestId == requestId && t.Id != succeededId)
+                    .Where(t => (t.State & TransferStates.Completed) != TransferStates.Completed)
+                    .ToList();
+            }
+
+            var cancelled = 0;
+            foreach (var other in others)
+            {
+                if (TryCancel(other.Id))
+                {
+                    cancelled++;
+                    Log.Information("Cancelled the download of {Filename} from {Username}: another source of the same file came in first",
+                        LoggingSanitizer.SanitizeFilePath(other.Filename), LoggingSanitizer.SanitizeExternalIdentifier(other.Username));
+                }
+            }
+
+            return cancelled;
         }
 
         /// <summary>
@@ -2311,6 +2585,8 @@ namespace slskd.Transfers.Downloads
                             .ExecuteUpdate(setter => setter
                                 .SetProperty(r => r.State, DownloadRequestState.Completed)
                                 .SetProperty(r => r.CompletedAt, DateTime.UtcNow));
+
+                        CancelOtherAttempts(transfer.RequestId.Value, transfer.Id);
                     }
                     catch (Exception ex)
                     {

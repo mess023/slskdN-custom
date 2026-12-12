@@ -149,6 +149,11 @@ namespace slskd.Transfers.AutoReplace
                                 }
                             }
                         }
+                        else if (!IsEnabled)
+                        {
+                            // the queue timeout applies to every download, also without replacement
+                            AutoReplaceService.CancelTimedOutQueuedDownloads();
+                        }
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {

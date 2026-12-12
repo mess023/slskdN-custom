@@ -192,7 +192,7 @@ namespace slskd.Transfers.API
                     return NotFound();
                 }
 
-                Transfers.Downloads.TryCancel(guid);
+                Transfers.Downloads.TryCancelByUser(guid);
 
                 if (remove)
                 {
@@ -1128,6 +1128,45 @@ namespace slskd.Transfers.API
         }
 
         /// <summary>
+        ///     Switches "keep waiting" for the specified download: when on, the download is not cancelled after waiting
+        ///     auto_replace.queue_timeout_hours in the peer's queue; a second source may be downloaded next to it.
+        /// </summary>
+        /// <param name="username">The username of the download source.</param>
+        /// <param name="id">The id of the download.</param>
+        /// <param name="request">The new value.</param>
+        /// <returns></returns>
+        /// <response code="204">The value was saved.</response>
+        /// <response code="404">The specified download was not found.</response>
+        [HttpPut("downloads/{username}/{id}/keep-waiting")]
+        [Authorize(Policy = AuthPolicy.Any, Roles = AuthRole.ReadWriteOrAdministrator)]
+        [ProducesResponseType(204)]
+        [ProducesResponseType(400)]
+        [ProducesResponseType(404)]
+        public IActionResult SetKeepWaiting([FromRoute, Required] string username, [FromRoute, Required] string id, [FromBody, Required] KeepWaitingRequest request)
+        {
+            username = username?.Trim() ?? string.Empty;
+            id = id?.Trim() ?? string.Empty;
+
+            if (Program.IsRelayAgent)
+            {
+                return Forbid();
+            }
+
+            if (request == null || string.IsNullOrWhiteSpace(username) || !Guid.TryParse(id, out var guid))
+            {
+                return BadRequest();
+            }
+
+            var download = Transfers.Downloads.Find(t => t.Id == guid);
+            if (download == default || !string.Equals(download.Username, username, StringComparison.Ordinal))
+            {
+                return NotFound();
+            }
+
+            return Transfers.Downloads.SetKeepWaiting(guid, request.Enabled) ? NoContent() : NotFound();
+        }
+
+        /// <summary>
         ///     Gets real-time transfer speeds (total, soulseek, mesh).
         /// </summary>
         /// <returns></returns>
@@ -1494,6 +1533,11 @@ namespace slskd.Transfers.API
     }
 
     public class AcceleratedDownloadModeRequest
+    {
+        public bool Enabled { get; set; }
+    }
+
+    public class KeepWaitingRequest
     {
         public bool Enabled { get; set; }
     }

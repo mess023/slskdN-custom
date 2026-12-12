@@ -1519,9 +1519,10 @@ namespace slskd
 
                     /// <summary>
                     ///     Gets the minimum time in seconds a download must remain in a failed state before it is retried.
+                    ///     A download whose peer is unavailable is restarted this often, for two hours.
                     /// </summary>
                     [Range(10, 86400)]
-                    public int RetryDelaySeconds { get; init; } = 1800;
+                    public int RetryDelaySeconds { get; init; } = 900;
 
                     /// <summary>
                     ///     Gets the interval in seconds between auto-retry scans.
@@ -1530,10 +1531,11 @@ namespace slskd
                     public int CheckIntervalSeconds { get; init; } = 300;
 
                     /// <summary>
-                    ///     Gets the maximum number of automatic retry attempts per persisted download request. 0 means unlimited.
+                    ///     Gets the maximum number of automatic retry attempts per persisted download request. 0 means unlimited:
+                    ///     the restarts end anyway when a download is given up on (two hours after its peer became unavailable).
                     /// </summary>
                     [Range(0, 100)]
-                    public int MaxAttempts { get; init; } = 5;
+                    public int MaxAttempts { get; init; } = 0;
 
                     /// <summary>
                     ///     Gets the maximum number of failed files automatically re-queued in one scan.
@@ -1554,18 +1556,19 @@ namespace slskd
                     public int PeerCooldownSeconds { get; init; } = 900;
 
                     /// <summary>
-                    ///     Gets a value indicating whether auto-retry can try alternate sources before falling back to the original peer.
+                    ///     Gets a value that has no effect any more: auto-retry restarts a download at the same peer only.
+                    ///     Kept so that existing configuration files still load.
                     /// </summary>
                     public bool AlternateSourcesEnabled { get; init; } = true;
 
                     /// <summary>
-                    ///     Gets the maximum number of network alternative-source searches started in one auto-retry scan.
+                    ///     Gets a value that has no effect any more (see <see cref="AlternateSourcesEnabled"/>).
                     /// </summary>
                     [Range(0, 10)]
                     public int MaxAlternateSourceSearchesPerCycle { get; init; } = 1;
 
                     /// <summary>
-                    ///     Gets the maximum size difference percentage accepted for alternate-source retry candidates.
+                    ///     Gets a value that has no effect any more (see <see cref="AlternateSourcesEnabled"/>).
                     /// </summary>
                     [Range(0.0, 100.0)]
                     public double AlternateSourceSizeTolerancePercent { get; init; } = 5.0;
@@ -2416,23 +2419,24 @@ namespace slskd
             public double SizeThresholdPercent { get; init; } = 0.0;
 
             /// <summary>
-            ///     Gets the maximum number of retry attempts before giving up on a download.
+            ///     No longer used: auto-replace does not replace failed downloads. Kept so existing configurations load.
             /// </summary>
             [Argument(default, "auto-replace-max-retries")]
             [EnvironmentVariable("AUTO_REPLACE_MAX_RETRIES")]
-            [Description("maximum retry attempts before giving up on a download (0 = unlimited)")]
+            [Description("no longer used; kept so existing configurations load")]
             [Range(0, 100)]
             public int MaxRetries { get; init; } = 3;
 
             /// <summary>
-            ///     Gets the number of hours a download may wait in a peer's queue before an alternative source is
-            ///     looked for. The download is only cancelled when a replacement is found. 0 never times out.
+            ///     Gets the number of hours a download may wait in a peer's queue. After that it is cancelled: replaced
+            ///     by another source when auto-replace is on and finds one, otherwise cancelled without replacement. A
+            ///     download marked "keep waiting" stays, and gets a second source next to it. 0 never times out.
             /// </summary>
             [Argument(default, "auto-replace-queue-timeout-hours")]
             [EnvironmentVariable("AUTO_REPLACE_QUEUE_TIMEOUT_HOURS")]
-            [Description("hours a download may wait in a peer's queue before an alternative source is looked for (0 = never)")]
+            [Description("hours a download may wait in a peer's queue before it is cancelled (0 = never)")]
             [Range(0, 8760)]
-            public int QueueTimeoutHours { get; init; } = 12;
+            public int QueueTimeoutHours { get; init; } = 2;
         }
 
         /// <summary>
@@ -2721,7 +2725,7 @@ namespace slskd
                     [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_ERRORED")]
                     [Description("time to retain errored downloads, in minutes")]
                     [Range(5, maximum: int.MaxValue)]
-                    public int? Errored { get; init; } = 1440;
+                    public int? Errored { get; init; } = null;
 
                     /// <summary>
                     ///     Gets the time to retain cancelled transfers, in minutes.
@@ -2730,7 +2734,7 @@ namespace slskd
                     [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_CANCELLED")]
                     [Description("time to retain cancelled downloads, in minutes")]
                     [Range(5, maximum: int.MaxValue)]
-                    public int? Cancelled { get; init; } = 1440;
+                    public int? Cancelled { get; init; } = null;
 
                     /// <summary>
                     ///     Gets the time to retain transfers rejected by the remote user, in minutes.
@@ -2739,7 +2743,7 @@ namespace slskd
                     [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_REJECTED")]
                     [Description("time to retain rejected downloads, in minutes")]
                     [Range(5, maximum: int.MaxValue)]
-                    public int? Rejected { get; init; } = 1440;
+                    public int? Rejected { get; init; } = null;
 
                     /// <summary>
                     ///     Gets the time to retain timed out transfers, in minutes.
@@ -2748,7 +2752,7 @@ namespace slskd
                     [EnvironmentVariable("RETENTION_TRANSFERS_DOWNLOAD_TIMED_OUT")]
                     [Description("time to retain timed out downloads, in minutes")]
                     [Range(5, maximum: int.MaxValue)]
-                    public int? TimedOut { get; init; } = 1440;
+                    public int? TimedOut { get; init; } = null;
                 }
             }
 

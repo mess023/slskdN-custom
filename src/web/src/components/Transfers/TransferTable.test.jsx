@@ -272,4 +272,45 @@ describe('TransferTable', () => {
     expect(rows.map((row) => row.querySelector('.transfer-progress-label').textContent))
       .toEqual(['100%', '0%', '0%']);
   });
+
+  it('switches "keep waiting" for a download that has not finished, and shows whether it is on', () => {
+    const onToggleKeepWaiting = vi.fn();
+    const waiting = {
+      direction: 'Download',
+      filename: 'Artist/Unique.flac',
+      id: 'download-1',
+      keepWaiting: true,
+      size: 10,
+      state: 'Queued, Remotely',
+      username: 'peer-one',
+    };
+    const finished = { ...waiting, id: 'download-2', keepWaiting: false, state: 'Completed, Succeeded' };
+
+    render(
+      <MemoryRouter>
+        <TransferTable
+          direction="download"
+          onCancel={vi.fn()}
+          onCancelSelected={vi.fn()}
+          onRemove={vi.fn()}
+          onRemoveSelected={vi.fn()}
+          onRetry={vi.fn()}
+          onRetrySelected={vi.fn()}
+          onSelectAll={vi.fn()}
+          onSelectionChange={vi.fn()}
+          onToggleKeepWaiting={onToggleKeepWaiting}
+          selectedFiles={[]}
+          selectedKeys={new Set()}
+          transfers={[waiting, finished]}
+        />
+      </MemoryRouter>,
+    );
+
+    const toggle = screen.getByRole('button', { name: 'Keep waiting' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(toggle);
+
+    expect(onToggleKeepWaiting).toHaveBeenCalledWith(waiting);
+    expect(screen.getAllByRole('button', { name: 'Keep waiting' })).toHaveLength(1);
+  });
 });

@@ -65,6 +65,7 @@ public class Migrator
             { nameof(Z10132026_SearchBrowseIndexMigration), new Z10132026_SearchBrowseIndexMigration(connectionStrings: Databases) },
             { nameof(Z10132026_TransferBrowseIndexMigration), new Z10132026_TransferBrowseIndexMigration(connectionStrings: Databases) },
             { nameof(Z12012026_TransferNoAutoRetryMigration), new Z12012026_TransferNoAutoRetryMigration(connectionStrings: Databases) },
+            { nameof(Z12122026_TransferKeepWaitingMigration), new Z12122026_TransferKeepWaitingMigration(connectionStrings: Databases) },
         };
     }
 

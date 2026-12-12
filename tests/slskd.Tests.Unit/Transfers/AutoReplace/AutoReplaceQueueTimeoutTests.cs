@@ -28,7 +28,7 @@ public class AutoReplaceQueueTimeoutTests
     private const string Shutdown = "Application shut down";
 
     [Fact]
-    public void GetStuckDownloads_IncludesDownloadsThatWaitedInAPeersQueueLongerThanTheTimeout()
+    public void GetStuckDownloads_IncludesDownloadsThatWaitedInAPeersQueueLongerThanTheTimeout_AndNoFailedOnes()
     {
         var hanger = Queued("slow-peer", hoursAgo: 13);
         var recent = Queued("busy-peer", hoursAgo: 2);
@@ -37,7 +37,7 @@ public class AutoReplaceQueueTimeoutTests
 
         var stuck = service.GetStuckDownloads().Select(download => download.Id).ToList();
 
-        Assert.Equal(new[] { failed.Id, hanger.Id }, stuck);
+        Assert.Equal(new[] { hanger.Id }, stuck); // a failed download is never moved to another peer automatically
     }
 
     [Fact]
@@ -165,17 +165,13 @@ public class AutoReplaceQueueTimeoutTests
     }
 
     [Theory]
-    [InlineData(11, 0, false)] // not yet
-    [InlineData(12, 0, true)] // first look after one timeout
-    [InlineData(23, 1, false)] // one search spent: wait a second period
-    [InlineData(24, 1, true)]
-    [InlineData(35, 2, false)]
-    [InlineData(36, 2, true)]
-    public void IsQueueTimeoutDue_SpreadsTheSearchesOverOneTimeoutPeriodEach(int hoursWaited, int searchesSpent, bool expected)
+    [InlineData(11, false)] // not yet
+    [InlineData(12, true)] // due after one timeout period
+    public void IsQueueTimeoutDue_AfterOneTimeoutPeriod(int hoursWaited, bool expected)
     {
         var now = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
 
-        Assert.Equal(expected, AutoReplaceService.IsQueueTimeoutDue(now.AddHours(-hoursWaited), searchesSpent, timeoutHours: 12, now));
+        Assert.Equal(expected, AutoReplaceService.IsQueueTimeoutDue(now.AddHours(-hoursWaited), timeoutHours: 12, now));
     }
 
     [Fact]

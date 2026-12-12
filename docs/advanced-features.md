@@ -367,20 +367,13 @@ Use **Add missing to Wishlist** to create conservative Wishlist searches for mis
 
 ## Auto-Replace Stuck Downloads
 
-Automatically find alternatives when downloads get stuck.
+Cancels downloads that wait too long in a peer's queue.
 
 ### How It Works
 
-1. **Detection**: Monitors download status
-2. **Stuck Detection**: Identifies stuck downloads (timeout, error, rejected)
-3. **Search Alternatives**: Searches for same file from other sources
-4. **Ranking**: Ranks alternatives by:
-   - Size match (within tolerance)
-   - Upload speed
-   - Queue length
-   - Free slots
-   - User history
-5. **Auto-Replace**: Cancels stuck download, starts best alternative
+1. **Detection**: Every `interval_seconds`, looks for downloads in `Queued, Remotely`
+2. **Timeout**: A download that waited `queue_timeout_hours` at its current peer (and is not marked "keep waiting") is cancelled and removed
+3. **No replacement**: A failed or cancelled download is never moved to another peer automatically. A track-mode wishlist item tries its next result itself; any other download is moved by hand
 
 ### Enabling Auto-Replace
 
@@ -392,13 +385,13 @@ Automatically find alternatives when downloads get stuck.
 auto_replace:
   interval_seconds: 300
   size_threshold_percent: 0 # exact-size alternatives; raise this to allow a difference
-  max_retries: 3 # replacement attempts per download request; 0 = unlimited
+  queue_timeout_hours: 2 # cancel a download after this long in a peer's queue; 0 = never
 
 transfers:
   download:
     auto_retry:
       enabled: true
-      max_attempts: 5 # persisted automatic retries per download request; 0 = unlimited
+      max_attempts: 0 # persisted automatic restarts per download request; 0 = until the download is given up on
 ```
 
 The older `transfers.download.auto_replace_*` aliases are still accepted for
@@ -409,17 +402,17 @@ delete retained transfer history or that toggle state.
 
 ### Configuration Options
 
-- **Max Size Difference**: How much size can differ (the canonical default is 0%, meaning exact size)
-- **Check Interval**: How often to check for stuck downloads
-- **Maximum Retries**: How many persisted replacement cycles a download request may receive (default 3; 0 means unlimited)
-- **File Extension Filter**: Only replace files with matching extensions
+- **Check Interval**: How often to check for downloads that waited too long
+- **Queue Timeout**: How long a download may wait in a peer's queue (default 2 hours; 0 = never)
+- **Max Size Difference**: Used when you replace a download by hand (the canonical default is 0%, meaning exact size)
+- `max_retries` is no longer used and is accepted only so existing configurations load
 
-Failed terminal transfers remain in the database for review and manual retry.
-They may be hidden by the normal completed-history view, but the persisted
-replacement and auto-retry budgets prevent a restart from resetting automatic
-retry limits. If old work should never be resumed automatically, disable both
-Auto-Replace and `transfers.download.auto_retry` before removing or manually
-retrying the failed rows.
+A failed download is removed from the downloads list as soon as it is given up
+on (see *Failed downloads* in [config.md](config.md)); its row stays in the
+database until `retention.transfers.removed`. The persisted auto-retry budget
+prevents a restart from resetting automatic retry limits. If old work should
+never be resumed automatically, disable `transfers.download.auto_retry` before
+removing or manually retrying the failed rows.
 
 ## Smart Search Ranking
 

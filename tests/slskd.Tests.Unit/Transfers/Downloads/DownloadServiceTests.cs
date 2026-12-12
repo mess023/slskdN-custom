@@ -20,13 +20,10 @@ using Serilog.Core;
 using Serilog.Events;
 using slskd.Events;
 using slskd.Files;
-using slskd.HashDb;
-using slskd.HashDb.Models;
 using slskd.Integrations.FTP;
 using slskd.Relay;
 using slskd.Tests.Unit;
 using slskd.Transfers;
-using slskd.Transfers.AutoReplace;
 using slskd.Transfers.Downloads;
 using Soulseek;
 using Xunit;
@@ -1538,7 +1535,17 @@ public partial class DownloadServiceTests
     }
 
     [Fact]
-    public void CreateRetryPlan_DefaultMaxAttemptsStopsAfterBoundedRetries()
+    public void AutoRetryOptions_RestartEveryFifteenMinutes_WithoutAnAttemptLimit()
+    {
+        // the restarts of a download end when it is given up on (two hours after its peer became unavailable)
+        var defaults = new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions();
+
+        Assert.Equal(900, defaults.RetryDelaySeconds);
+        Assert.Equal(0, defaults.MaxAttempts);
+    }
+
+    [Fact]
+    public void CreateRetryPlan_MaxAttemptsStopsAfterBoundedRetries()
     {
         var now = DateTime.UtcNow;
         var retriedManyTimes = CreateFailedDownload("alice", "forever.flac", now.AddMinutes(-40));
@@ -1550,7 +1557,7 @@ public partial class DownloadServiceTests
             new HashSet<Guid>(),
             retryCounts,
             new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>(),
-            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
+            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions { MaxAttempts = 5 },
             now);
 
         Assert.Empty(plan);
@@ -1647,8 +1654,9 @@ public partial class DownloadServiceTests
         var rejected = CreateFailedDownload("frank", "rejected.flac", now.AddHours(-4));
         rejected.State = TransferStates.Completed | TransferStates.Rejected;
         var tooRecent = CreateFailedDownload("grace", "recent.flac", now.AddMinutes(-5));
-        var followedUpByItsOwner = CreateFailedDownload("ivan", "wishlist-track.flac", now.AddHours(-4));
-        followedUpByItsOwner.NoAutoRetry = true;
+        // a wishlist item's download is restarted at the same peer too, and keeps its mark
+        var wishlistDownload = CreateFailedDownload("ivan", "wishlist-track.flac", now.AddHours(-4));
+        wishlistDownload.NoAutoRetry = true;
         var upload = CreateFailedDownload("heidi", "upload.flac", now.AddHours(-4));
         upload = new slskd.Transfers.Transfer
         {
@@ -1665,7 +1673,7 @@ public partial class DownloadServiceTests
         await using (var context = new TransfersDbContext(options))
         {
             await context.Database.EnsureCreatedAsync();
-            context.Transfers.AddRange(oldest, newer, removed, succeeded, cancelled, rejected, tooRecent, followedUpByItsOwner, upload);
+            context.Transfers.AddRange(oldest, newer, removed, succeeded, cancelled, rejected, tooRecent, wishlistDownload, upload);
             await context.SaveChangesAsync();
         }
 
@@ -1678,8 +1686,9 @@ public partial class DownloadServiceTests
                 candidates.Add(candidate);
             }
 
-            Assert.Equal(new[] { oldest.Id, newer.Id }, candidates.Select(candidate => candidate.Id));
+            Assert.Equal(new[] { wishlistDownload.Id, oldest.Id, newer.Id }, candidates.Select(candidate => candidate.Id));
             Assert.All(candidates, candidate => Assert.Null(candidate.RequestId));
+            Assert.Equal(new[] { true, false, false }, candidates.Select(candidate => candidate.NoAutoRetry));
         }
         finally
         {
@@ -1741,137 +1750,6 @@ public partial class DownloadServiceTests
         {
             DeleteDatabase(databasePath);
         }
-    }
-
-    [Fact]
-    public async Task ResolveRetryTargetAsync_PrefersCooledDownHashDbAlternate()
-    {
-        var now = DateTime.UtcNow;
-        var failed = CreateFailedDownload("alice", @"Album\track.flac", now.AddMinutes(-40), size: 1234);
-        var hashDb = new Mock<IHashDbService>();
-        hashDb.Setup(x => x.GetFlacEntriesBySizeAsync(1234, 50, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FlacInventoryEntry { PeerId = "alice", Path = @"Album\track.flac", Size = 1234 },
-                new FlacInventoryEntry { PeerId = "mallory", Path = @"Other\wrong-track.flac", Size = 1234 },
-                new FlacInventoryEntry { PeerId = "bob", Path = @"Other\track.flac", Size = 1234 },
-            });
-
-        var service = CreateAutoRetryService(hashDb: hashDb.Object);
-
-        var target = await service.ResolveRetryTargetAsync(
-            failed,
-            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
-            now,
-            allowNetworkSearch: true,
-            CancellationToken.None);
-
-        Assert.Equal("bob", target.Username);
-        Assert.Equal(@"Other\track.flac", target.Filename);
-        Assert.Equal("hashdb", target.SourceKind);
-        Assert.False(target.UsedNetworkSearch);
-    }
-
-    [Fact]
-    public async Task ResolveRetryTargetAsync_IgnoresHashDbAlternatesWithDifferentFilename()
-    {
-        var now = DateTime.UtcNow;
-        var failed = CreateFailedDownload("alice", @"Album\track.flac", now.AddMinutes(-40), size: 1234);
-        var hashDb = new Mock<IHashDbService>();
-        hashDb.Setup(x => x.GetFlacEntriesBySizeAsync(1234, 50, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FlacInventoryEntry { PeerId = "mallory", Path = @"Other\wrong-track.flac", Size = 1234 },
-            });
-
-        var service = CreateAutoRetryService(hashDb: hashDb.Object);
-
-        var target = await service.ResolveRetryTargetAsync(
-            failed,
-            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
-            now,
-            allowNetworkSearch: false,
-            CancellationToken.None);
-
-        Assert.Equal("alice", target.Username);
-        Assert.Equal(@"Album\track.flac", target.Filename);
-        Assert.Equal("original", target.SourceKind);
-    }
-
-    [Fact]
-    public async Task ResolveRetryTargetAsync_UsesBoundedSearchWhenLocalCandidateUnavailable()
-    {
-        var now = DateTime.UtcNow;
-        var failed = CreateFailedDownload("alice", @"Album\track.flac", now.AddMinutes(-40), size: 1234);
-        var hashDb = new Mock<IHashDbService>();
-        hashDb.Setup(x => x.GetFlacEntriesBySizeAsync(1234, 50, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<FlacInventoryEntry>());
-
-        var autoReplace = new Mock<IAutoReplaceService>();
-        autoReplace.Setup(x => x.FindAlternativesAsync(
-                It.Is<FindAlternativeRequest>(r => r.Username == "alice" && r.Filename == failed.Filename && r.Size == failed.Size),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<AlternativeCandidate>
-            {
-                new() { Username = "carol", Filename = @"Other\track.flac", Size = 1234 },
-            });
-
-        var service = CreateAutoRetryService(hashDb: hashDb.Object, autoReplace: autoReplace.Object);
-
-        var target = await service.ResolveRetryTargetAsync(
-            failed,
-            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
-            now,
-            allowNetworkSearch: true,
-            CancellationToken.None);
-
-        Assert.Equal("carol", target.Username);
-        Assert.Equal("search", target.SourceKind);
-        Assert.True(target.UsedNetworkSearch);
-    }
-
-    [Fact]
-    public async Task ResolveRetryTargetAsync_FallsBackToOriginalWhenNetworkSearchBudgetUnavailable()
-    {
-        var now = DateTime.UtcNow;
-        var failed = CreateFailedDownload("alice", @"Album\track.flac", now.AddMinutes(-40), size: 1234);
-        var autoReplace = new Mock<IAutoReplaceService>(MockBehavior.Strict);
-        var service = CreateAutoRetryService(autoReplace: autoReplace.Object);
-
-        var target = await service.ResolveRetryTargetAsync(
-            failed,
-            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
-            now,
-            allowNetworkSearch: false,
-            CancellationToken.None);
-
-        Assert.Equal("alice", target.Username);
-        Assert.Equal(failed.Filename, target.Filename);
-        Assert.Equal("original", target.SourceKind);
-        Assert.False(target.UsedNetworkSearch);
-    }
-
-    [Fact]
-    public async Task ResolveRetryTargetAsync_ConsumesNetworkSearchBudgetWhenNoAlternativeFound()
-    {
-        var now = DateTime.UtcNow;
-        var failed = CreateFailedDownload("alice", @"Album\track.flac", now.AddMinutes(-40), size: 1234);
-        var autoReplace = new Mock<IAutoReplaceService>();
-        autoReplace.Setup(x => x.FindAlternativesAsync(It.IsAny<FindAlternativeRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<AlternativeCandidate>());
-
-        var service = CreateAutoRetryService(autoReplace: autoReplace.Object);
-
-        var target = await service.ResolveRetryTargetAsync(
-            failed,
-            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
-            now,
-            allowNetworkSearch: true,
-            CancellationToken.None);
-
-        Assert.Equal("alice", target.Username);
-        Assert.Equal("original", target.SourceKind);
-        Assert.True(target.UsedNetworkSearch);
     }
 
     [Fact]
@@ -2682,21 +2560,6 @@ public partial class DownloadServiceTests
             Mock.Of<IRelayService>(),
             Mock.Of<IFTPService>(),
             new EventBus(eventService.Object));
-    }
-
-    private static DownloadAutoRetryService CreateAutoRetryService(
-        IHashDbService? hashDb = null,
-        IAutoReplaceService? autoReplace = null)
-    {
-        var soulseekClient = new Mock<ISoulseekClient>();
-        soulseekClient.SetupGet(client => client.State).Returns(SoulseekClientStates.Connected);
-
-        return new DownloadAutoRetryService(
-            Mock.Of<IDownloadService>(),
-            soulseekClient.Object,
-            new TestOptionsMonitor<slskd.Options>(new slskd.Options()),
-            hashDb,
-            autoReplace);
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)

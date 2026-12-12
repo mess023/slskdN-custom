@@ -530,6 +530,19 @@ const TransferManager = ({ direction, server = { isConnected: true } }) => {
     }
   };
 
+  const toggleKeepWaiting = async (file) => {
+    try {
+      await transfersLibrary.setKeepWaiting({
+        enabled: !file.keepWaiting,
+        id: file.id,
+        username: file.username,
+      });
+    } catch (error) {
+      console.error(error);
+      toast.error(getErrorMessage(error));
+    }
+  };
+
   const cancel = async ({
     file,
     suppressErrorToast = false,
@@ -994,6 +1007,7 @@ const TransferManager = ({ direction, server = { isConnected: true } }) => {
           onRemove={(file) => remove({ file })}
           onRetry={(file) => retry({ file }).catch(() => {})}
           onOpenRequest={(requestId) => setOpenRequestId(requestId)}
+          onToggleKeepWaiting={toggleKeepWaiting}
           onSelectAll={handleSelectAll}
           onSelectionChange={handleSelectionChange}
           onCancelSelected={() => cancelAll(selectedFiles)}

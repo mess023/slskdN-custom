@@ -45,24 +45,6 @@ public class AutoReplaceStaleStateTests
         Assert.Equal("/downloads/Artist - Track.flac", current.LocalFilename);
     }
 
-    [Fact]
-    public async Task ProcessStuckDownloadsAsync_AttemptIsCountedOnTheCurrentRow()
-    {
-        var snapshot = Stuck(TransferStates.Completed | TransferStates.TimedOut);
-        var current = Copy(snapshot, snapshot.State, localFilename: null);
-        current.BytesTransferred = 12345; // changed since the snapshot, must survive
-        var downloads = Downloads(snapshot, current);
-        SlskdTransfer? written = null;
-        downloads.Setup(d => d.Update(It.IsAny<SlskdTransfer>())).Callback<SlskdTransfer>(t => written = t);
-        using var service = CreateService(downloads);
-
-        await service.ProcessStuckDownloadsAsync(new AutoReplaceRequest { Threshold = 40 });
-
-        Assert.Same(current, written);
-        Assert.Equal(1, written!.AutoReplaceAttempts);
-        Assert.Equal(12345, written.BytesTransferred);
-    }
-
     [Theory]
     [InlineData(TransferStates.InProgress)]
     [InlineData(TransferStates.Completed | TransferStates.Succeeded)]

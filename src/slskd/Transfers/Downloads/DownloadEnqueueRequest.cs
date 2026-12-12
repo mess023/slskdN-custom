@@ -51,5 +51,11 @@ namespace slskd.Transfers.Downloads
         ///     queued it handles a failure itself (a track-mode wishlist item tries the next result of its search).
         /// </summary>
         public bool NoAutoRetry { get; init; }
+
+        /// <summary>
+        ///     True to start this attempt next to an attempt of the same request that keeps waiting in a peer's queue
+        ///     (see <see cref="Transfer.KeepWaiting"/>). Without it a request runs one attempt at a time.
+        /// </summary>
+        public bool BesideWaiting { get; init; }
     }
 }

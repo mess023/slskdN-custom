@@ -113,3 +113,32 @@ describe('transfers api', () => {
     );
   });
 });
+
+describe('formatTransferState', () => {
+  it('shows an offline peer as unavailable, like a peer that cannot be reached', () => {
+    expect(
+      transfers.formatTransferState(
+        'Completed, Errored',
+        'User someone appears to be offline',
+      ),
+    ).toBe('Peer unavailable');
+    expect(
+      transfers.formatTransferState(
+        'Completed, Errored',
+        'Failed to establish a direct or indirect transfer connection',
+      ),
+    ).toBe('Peer unavailable');
+    expect(
+      transfers.formatTransferState('Completed, Errored', 'Disk full'),
+    ).toBe('Error');
+  });
+
+  it('shows a rejection reported as an error as a rejection', () => {
+    expect(
+      transfers.formatTransferState(
+        'Completed, Errored',
+        'Failed to download file a.flac from user bob: Transfer rejected: Too many files',
+      ),
+    ).toBe('Rejected (Too many files)');
+  });
+});

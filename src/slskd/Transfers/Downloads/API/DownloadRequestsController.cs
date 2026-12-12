@@ -198,7 +198,7 @@ namespace slskd.Transfers.Downloads.API
 
             foreach (var attemptId in activeAttempts)
             {
-                Downloads.TryCancel(attemptId);
+                Downloads.TryCancelByUser(attemptId);
             }
 
             request.State = DownloadRequestState.Cancelled;

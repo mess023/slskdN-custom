@@ -150,9 +150,20 @@ public partial class DownloadServiceTests
             await context.SaveChangesAsync();
         }
 
+        var fiveRetries = new slskd.Options
+        {
+            Global = new slskd.Options.GlobalOptions
+            {
+                Download = new slskd.Options.GlobalOptions.GlobalDownloadOptions
+                {
+                    AutoRetry = new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions { MaxAttempts = 5 },
+                },
+            },
+        };
+
         try
         {
-            using var service = CreateDownloadService(options, new Mock<ISoulseekClient>());
+            using var service = CreateDownloadService(options, new Mock<ISoulseekClient>(), fiveRetries);
             var candidates = new List<slskd.Transfers.Transfer>();
             await foreach (var candidate in service.StreamAutoRetryCandidatesAsync(now.AddHours(-1)))
             {

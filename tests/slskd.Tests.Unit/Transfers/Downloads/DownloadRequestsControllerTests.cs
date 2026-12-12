@@ -125,6 +125,47 @@ public class DownloadRequestsControllerTests
         Assert.Equal(2, materialization.TransferCount);
     }
 
+    [Fact]
+    public async Task Cancel_IsACancelByTheUser()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<TransfersDbContext>().UseSqlite(connection).Options;
+        var request = new DownloadRequest
+        {
+            Id = Guid.NewGuid(),
+            Name = "track",
+            OriginalFilename = "Music/track.flac",
+            State = DownloadRequestState.Active,
+            CreatedAt = DateTime.UtcNow,
+        };
+        var attempt = new SlskdTransfer
+        {
+            Id = Guid.NewGuid(),
+            RequestId = request.Id,
+            Username = "alice",
+            Direction = TransferDirection.Download,
+            Filename = "Music/track.flac",
+            RequestedAt = DateTime.UtcNow,
+            State = TransferStates.Queued | TransferStates.Remotely,
+        };
+        await using (var context = new TransfersDbContext(options))
+        {
+            await context.Database.EnsureCreatedAsync();
+            context.DownloadRequests.Add(request);
+            context.Transfers.Add(attempt);
+            await context.SaveChangesAsync();
+        }
+
+        var downloads = new Mock<IDownloadService>();
+        var controller = new DownloadRequestsController(new TestDbContextFactory(options), downloads.Object);
+
+        Assert.IsType<NoContentResult>(await controller.Cancel(request.Id));
+
+        downloads.Verify(service => service.TryCancelByUser(attempt.Id), Times.Once);
+        downloads.Verify(service => service.TryCancel(It.IsAny<Guid>()), Times.Never);
+    }
+
     private sealed class TestDbContextFactory(DbContextOptions<TransfersDbContext> options)
         : IDbContextFactory<TransfersDbContext>
     {

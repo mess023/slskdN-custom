@@ -2234,6 +2234,9 @@ namespace slskd
 
             try
             {
+                // failed downloads whose restarts at the same peer ran out
+                Transfers.Downloads.RemoveGivenUpDownloads();
+
                 PruneUpload(options.Transfers.Upload.Succeeded, TransferStates.Succeeded);
                 PruneUpload(options.Transfers.Upload.Cancelled, TransferStates.Cancelled);
                 PruneUpload(options.Transfers.Upload.Errored, TransferStates.Errored);

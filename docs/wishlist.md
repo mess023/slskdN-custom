@@ -40,13 +40,21 @@ were queued:
   A download that a restart cut short is not counted against its source: the same result is queued again.
   "Search now" always searches the network and does not use up the repeat.
 
-Automatic retry (`auto_retry`) and automatic replacement (`auto_replace`) leave the downloads of a track item
-alone, so the next source is always the item's own next result, never one from a search of their own. A download
-of a track item that waits in a peer's queue for longer than `auto_replace.queue_timeout_hours` is cancelled by
-the item and then counts as failed. Album and discography items, and downloads you start yourself, keep automatic
-retry and replacement as before. A download that an older version queued for a track item is still retried
-automatically; the item gives up on it once nothing has been running for 30 minutes, or twice
-`auto_retry.retry_delay_seconds + auto_retry.check_interval_seconds` when that is longer.
+Automatic replacement (`auto_replace`) leaves the downloads of a track item alone, so the next source is always the
+item's own next result, never one from a search of its own. Automatic retry (`auto_retry`) restarts them at the same
+peer only, as for any download: a timeout once, an unavailable peer for two hours (see *Failed downloads* in
+[config.md](config.md)). The moment a download is given up on and removed from the downloads list, the item takes its
+next result; it does not wait for the next wishlist cycle. A download you cancel yourself is not followed by another
+source: the item is switched off instead. A download of a track item that waits in a peer's queue for longer than
+`auto_replace.queue_timeout_hours` (2 hours by default) is cancelled by the item and then counts as failed. The item
+looks at its waiting downloads once per wishlist cycle (hourly by default), so with the default timeout this happens
+between 2 and 3 hours after the peer queued the file. A download marked "keep waiting" in the downloads list is not
+cancelled: past the timeout the item queues the next result of its last search next to it, under the same request,
+and keeps whichever comes in first. When no result is left, the download keeps waiting; the item does not search again
+for it. Album and discography items do not follow up their downloads this way. When a failed download is neither given
+up on nor restarted (automatic retry was switched off meanwhile), the item gives up on it once its last attempt ended
+two hours plus 30 minutes ago, or two hours plus twice `auto_retry.retry_delay_seconds + auto_retry.check_interval_seconds`
+when that is longer.
 
 An item that was disabled by an older version after a download that never arrived is not picked up by itself:
 enable it again and it follows the rules above.

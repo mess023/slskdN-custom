@@ -13,22 +13,16 @@ namespace slskd.Transfers.Downloads
     using Microsoft.Extensions.Options;
     using Serilog;
     using Soulseek;
-    using slskd.HashDb;
-    using slskd.Transfers.AutoReplace;
-    using slskd.Transfers.Ranking;
 
     /// <summary>
-    ///     Background service that periodically re-enqueues downloads that ended in a retryable failed state
-    ///     (TimedOut, Errored, Aborted), skipping Cancelled and Rejected.
+    ///     Background service that periodically restarts, at the same peer, the failed downloads that are not given
+    ///     up on yet (see <see cref="DownloadService.IsGivenUp"/>): a first timeout, and an unavailable peer.
     /// </summary>
     public class DownloadAutoRetryService : BackgroundService
     {
         private readonly IDownloadService downloadService;
         private readonly ISoulseekClient client;
         private readonly IOptionsMonitor<slskd.Options> options;
-        private readonly IHashDbService? hashDb;
-        private readonly IAutoReplaceService? autoReplace;
-        private readonly ISourceRankingService? sourceRanking;
         private readonly ILogger log = Log.ForContext<DownloadAutoRetryService>();
 
         // Tracks transfer IDs already scheduled for retry so we don't double-queue the same failure.
@@ -43,17 +37,11 @@ namespace slskd.Transfers.Downloads
         public DownloadAutoRetryService(
             IDownloadService downloadService,
             ISoulseekClient client,
-            IOptionsMonitor<slskd.Options> options,
-            IHashDbService? hashDb = null,
-            IAutoReplaceService? autoReplace = null,
-            ISourceRankingService? sourceRanking = null)
+            IOptionsMonitor<slskd.Options> options)
         {
             this.downloadService = downloadService;
             this.client = client;
             this.options = options;
-            this.hashDb = hashDb;
-            this.autoReplace = autoReplace;
-            this.sourceRanking = sourceRanking;
         }
 
         /// <inheritdoc/>
@@ -95,7 +83,7 @@ namespace slskd.Transfers.Downloads
             log.Information("[AUTO-RETRY] Download auto-retry service stopped");
         }
 
-        private async Task RetryFailedDownloadsAsync(slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions opts, CancellationToken ct)
+        internal async Task RetryFailedDownloadsAsync(slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions opts, CancellationToken ct)
         {
             var cutoff = DateTime.UtcNow - TimeSpan.FromSeconds(opts.RetryDelaySeconds);
 
@@ -122,27 +110,7 @@ namespace slskd.Transfers.Downloads
                 opts.MaxFilesPerPeerPerCycle,
                 opts.PeerCooldownSeconds);
 
-            var alternateSearchBudgetRemaining = Math.Max(0, opts.MaxAlternateSourceSearchesPerCycle);
-            var retryTargets = new List<RetryTarget>();
-
-            foreach (var transfer in plan)
-            {
-                var target = await ResolveRetryTargetAsync(
-                    transfer,
-                    opts,
-                    now,
-                    alternateSearchBudgetRemaining > 0,
-                    ct).ConfigureAwait(false);
-
-                if (target.UsedNetworkSearch)
-                {
-                    alternateSearchBudgetRemaining--;
-                }
-
-                retryTargets.Add(target);
-            }
-
-            foreach (var group in retryTargets.GroupBy(t => t.Username, StringComparer.OrdinalIgnoreCase))
+            foreach (var group in plan.GroupBy(t => t.Username, StringComparer.OrdinalIgnoreCase))
             {
                 if (ct.IsCancellationRequested)
                 {
@@ -152,11 +120,7 @@ namespace slskd.Transfers.Downloads
                 var username = group.Key;
 
                 var eligible = group
-                    .Where(target =>
-                    {
-                        var key = RetryKey(target);
-                        return IsWithinAttemptBudget(retryCounts.GetOrAdd(key, 0), opts);
-                    })
+                    .Where(transfer => IsWithinAttemptBudget(retryCounts.GetOrAdd(RetryKey(transfer), 0), opts))
                     .ToList();
 
                 if (eligible.Count == 0)
@@ -165,41 +129,44 @@ namespace slskd.Transfers.Downloads
                 }
 
                 // Mark as retried before enqueueing to prevent double-queuing if the service loops fast.
-                foreach (var target in eligible)
+                foreach (var transfer in eligible)
                 {
-                    retriedIds.Add(target.Source.Id);
+                    retriedIds.Add(transfer.Id);
                 }
 
                 peerRetryCooldowns[username] = DateTime.UtcNow.AddSeconds(opts.PeerCooldownSeconds);
 
                 try
                 {
+                    // restarted at the same peer only: another source is chosen by hand (or, for a wishlist item, by
+                    // the item itself)
                     var files = eligible
-                        .Select(target => new DownloadEnqueueRequest
+                        .Select(transfer => new DownloadEnqueueRequest
                         {
-                            Filename = target.Filename,
-                            Size = target.Size,
-                            RequestId = target.Source.RequestId,
+                            Filename = transfer.Filename,
+                            Size = transfer.Size,
+                            RequestId = transfer.RequestId,
 
                             // keeps the request's replacement budget across a restart instead of handing out a new one
-                            AutoReplaceAttempts = target.Source.AutoReplaceAttempts,
+                            AutoReplaceAttempts = transfer.AutoReplaceAttempts,
+                            NoAutoRetry = transfer.NoAutoRetry,
+
+                            // the second source of a wishlist download that keeps waiting runs next to it
+                            BesideWaiting = true,
                         })
                         .ToList();
                     await downloadService.EnqueueAsync(username, files, ct);
 
-                    foreach (var target in eligible)
+                    foreach (var transfer in eligible)
                     {
-                        var attempt = retryCounts.AddOrUpdate(RetryKey(target), 1, (_, c) => c + 1);
+                        var attempt = retryCounts.AddOrUpdate(RetryKey(transfer), 1, (_, c) => c + 1);
                         log.Information(
-                            "[AUTO-RETRY] Re-queued {Filename} from {Username} via {SourceKind} (auto-retry #{Attempt}/{Max}, original={OriginalUsername}/{OriginalFilename}, state was {State})",
-                            target.Filename,
+                            "[AUTO-RETRY] Re-queued {Filename} from {Username} (auto-retry #{Attempt}/{Max}, state was {State})",
+                            transfer.Filename,
                             username,
-                            target.SourceKind,
                             attempt,
                             opts.MaxAttempts == 0 ? "unlimited" : opts.MaxAttempts.ToString(),
-                            target.Source.Username,
-                            target.Source.Filename,
-                            target.Source.State);
+                            transfer.State);
                     }
                 }
                 catch (Exception ex)
@@ -207,146 +174,15 @@ namespace slskd.Transfers.Downloads
                     log.Warning(ex, "[AUTO-RETRY] Failed to re-enqueue from {Username}: {Message}", username, ex.Message);
 
                     // Remove from retried set so we'll attempt again next cycle.
-                    foreach (var target in eligible)
+                    foreach (var transfer in eligible)
                     {
-                        retriedIds.Remove(target.Source.Id);
+                        retriedIds.Remove(transfer.Id);
                     }
                 }
             }
         }
 
         private static string RetryKey(slskd.Transfers.Transfer t) => $"{t.Username}:{t.Filename}";
-
-        private static string RetryKey(RetryTarget t) => $"{t.Username}:{t.Filename}";
-
-        internal async Task<RetryTarget> ResolveRetryTargetAsync(
-            slskd.Transfers.Transfer failed,
-            slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions opts,
-            DateTime now,
-            bool allowNetworkSearch,
-            CancellationToken cancellationToken)
-        {
-            if (!opts.AlternateSourcesEnabled)
-            {
-                return RetryTarget.Original(failed);
-            }
-
-            var localCandidate = await FindLocalHashDbCandidateAsync(failed, opts, now, cancellationToken).ConfigureAwait(false);
-            if (localCandidate != null)
-            {
-                return localCandidate;
-            }
-
-            if (!allowNetworkSearch || autoReplace == null)
-            {
-                return RetryTarget.Original(failed);
-            }
-
-            var usedNetworkSearch = false;
-            try
-            {
-                usedNetworkSearch = true;
-                var alternatives = await autoReplace.FindAlternativesAsync(
-                    new FindAlternativeRequest
-                    {
-                        Username = failed.Username,
-                        Filename = failed.Filename,
-                        Size = failed.Size,
-                        Length = failed.Length,
-                        Threshold = opts.AlternateSourceSizeTolerancePercent,
-                    },
-                    cancellationToken).ConfigureAwait(false);
-
-                var candidate = alternatives
-                    .Where(c => !IsSamePeer(c.Username, failed.Username))
-                    .Where(c => !IsPeerCoolingDown(c.Username, now))
-                    .FirstOrDefault();
-
-                if (candidate != null)
-                {
-                    return new RetryTarget(failed, candidate.Username, candidate.Filename, candidate.Size, "search", UsedNetworkSearch: true);
-                }
-
-                return RetryTarget.Original(failed, usedNetworkSearch: true);
-            }
-            catch (InvalidOperationException ex) when (ex.Message.Contains("Search rate limit exceeded", StringComparison.OrdinalIgnoreCase))
-            {
-                log.Information("[AUTO-RETRY] Alternative-source search budget exhausted; using original source for {Filename}", failed.Filename);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                log.Debug(ex, "[AUTO-RETRY] Alternative-source search failed for {Filename}: {Message}", failed.Filename, ex.Message);
-            }
-
-            return RetryTarget.Original(failed, usedNetworkSearch);
-        }
-
-        private async Task<RetryTarget?> FindLocalHashDbCandidateAsync(
-            slskd.Transfers.Transfer failed,
-            slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions opts,
-            DateTime now,
-            CancellationToken cancellationToken)
-        {
-            if (hashDb == null || failed.Size <= 0 || !IsAudioFile(failed.Filename))
-            {
-                return null;
-            }
-
-            try
-            {
-                var expectedExtension = GetExtension(failed.Filename);
-                var expectedLeaf = GetLeaf(failed.Filename);
-                var entries = await hashDb.GetFlacEntriesBySizeAsync(failed.Size, limit: 50, cancellationToken).ConfigureAwait(false);
-                var candidates = entries
-                    .Where(e => !IsSamePeer(e.PeerId, failed.Username))
-                    .Where(e => !IsPeerCoolingDown(e.PeerId, now))
-                    .Where(e => string.Equals(GetExtension(e.Path), expectedExtension, StringComparison.OrdinalIgnoreCase))
-                    .Where(e => string.Equals(GetLeaf(e.Path), expectedLeaf, StringComparison.OrdinalIgnoreCase))
-                    .Select(e => new SourceCandidate
-                    {
-                        Username = e.PeerId,
-                        Filename = e.Path,
-                        Size = e.Size,
-                        SizeDiffPercent = 0,
-                    })
-                    .GroupBy(c => $"{c.Username}\u001f{c.Filename}", StringComparer.OrdinalIgnoreCase)
-                    .Select(g => g.First())
-                    .ToList();
-
-                if (candidates.Count == 0)
-                {
-                    return null;
-                }
-
-                IEnumerable<SourceCandidate> ranked = sourceRanking != null
-                    ? await sourceRanking.RankSourcesAsync(candidates, cancellationToken).ConfigureAwait(false)
-                    : candidates;
-
-                var best = ranked.FirstOrDefault();
-                return best == null
-                    ? null
-                    : new RetryTarget(failed, best.Username, best.Filename, best.Size, "hashdb", UsedNetworkSearch: false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                log.Debug(ex, "[AUTO-RETRY] Local alternate-source lookup failed for {Filename}: {Message}", failed.Filename, ex.Message);
-                return null;
-            }
-        }
-
-        private bool IsPeerCoolingDown(string username, DateTime now)
-            => peerRetryCooldowns.TryGetValue(username, out var retryAfter) && retryAfter > now;
-
-        private static bool IsSamePeer(string left, string right)
-            => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
         private static bool IsAudioFile(string filename)
         {
@@ -518,17 +354,5 @@ namespace slskd.Transfers.Downloads
             int currentAttempts,
             slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions opts)
             => opts.MaxAttempts == 0 || currentAttempts < opts.MaxAttempts;
-
-        internal sealed record RetryTarget(
-            slskd.Transfers.Transfer Source,
-            string Username,
-            string Filename,
-            long Size,
-            string SourceKind,
-            bool UsedNetworkSearch)
-        {
-            public static RetryTarget Original(slskd.Transfers.Transfer source, bool usedNetworkSearch = false)
-                => new(source, source.Username, source.Filename, source.Size, "original", usedNetworkSearch);
-        }
     }
 }

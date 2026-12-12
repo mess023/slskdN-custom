@@ -39,6 +39,7 @@ namespace slskd.Transfers
                 Attempts = transfer.Attempts,
                 AutoReplaceAttempts = transfer.AutoReplaceAttempts,
                 NoAutoRetry = transfer.NoAutoRetry,
+                KeepWaiting = transfer.KeepWaiting,
                 NextAttemptAt = transfer.NextAttemptAt,
                 State = t.State,
                 RequestedAt = transfer.RequestedAt,

@@ -252,20 +252,20 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
     }
 
     [Fact]
-    public async Task Cycle_DownloadCutShortByARestart_TheSameSourceIsQueuedAgain()
+    public async Task Cycle_DownloadCutShortByARestart_IsLeftToTheAutomaticRestart()
     {
+        // automatic retry restarts it at the same peer; the item neither gives up on it nor queues it a second time
         var itemId = await AddItemAsync();
         SetUpSearchFinding(("peer-a", Track));
         var queued = SetUpEnqueue(itemId);
         await CycleAsync(itemId);
         await EndDownloadAsync("peer-a", Track, exception: "Application shut down");
 
-        Assert.True(await CycleAsync(itemId));
+        Assert.False(await CycleAsync(itemId));
 
-        Assert.Equal(2, queued.Count);
-        Assert.Equal("peer-a", queued[1].Username);
+        Assert.Single(queued);
         Assert.Equal(1, NetworkSearches);
-        Assert.Equal(0, (await GetItemAsync(itemId)).RepeatSearchCount);
+        Assert.True((await GetItemAsync(itemId)).Enabled);
     }
 
     [Fact]
@@ -283,9 +283,58 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
 
         Assert.False(await CycleAsync(itemId));
 
-        // only the one automatic replacement leaves alone, and only past auto_replace.queue_timeout_hours (12)
+        // only the one automatic replacement leaves alone, and only past auto_replace.queue_timeout_hours (2)
         downloads.Verify(d => d.TryCancel(hanger.Id), Times.Once);
         downloads.Verify(d => d.TryCancel(It.IsAny<Guid>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Cycle_DownloadMarkedKeepWaiting_StaysInItsQueue_PastTheTimeoutTheNextResultIsQueuedNextToIt()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+        Assert.True(await CycleAsync(itemId));
+        var first = Assert.Single(queued);
+
+        // within the timeout nothing happens
+        var requestId = await MarkKeepWaitingAsync(first.Username, waitedHours: 1);
+        Assert.False(await CycleAsync(itemId));
+        Assert.Single(queued);
+
+        // past it the download is not cancelled; the next result goes next to it, under the same request
+        await MarkKeepWaitingAsync(first.Username, waitedHours: 3);
+        Assert.True(await CycleAsync(itemId));
+
+        downloads.Verify(d => d.TryCancel(It.IsAny<Guid>()), Times.Never);
+        Assert.Equal(2, queued.Count);
+        Assert.Equal("peer-b", queued[1].Username);
+        Assert.Equal(requestId, queued[1].File.RequestId);
+        Assert.True(queued[1].File.BesideWaiting);
+        Assert.Equal(1, NetworkSearches);
+
+        // while that second source runs, nothing more is queued
+        Assert.False(await CycleAsync(itemId));
+        Assert.Equal(2, queued.Count);
+    }
+
+    [Fact]
+    public async Task Cycle_DownloadMarkedKeepWaiting_NoOtherResultLeft_KeepsWaitingWithoutSearchingAgain()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track));
+        var queued = SetUpEnqueue(itemId);
+        Assert.True(await CycleAsync(itemId));
+        await MarkKeepWaitingAsync(Assert.Single(queued).Username, waitedHours: 3);
+
+        await CycleAsync(itemId);
+
+        downloads.Verify(d => d.TryCancel(It.IsAny<Guid>()), Times.Never);
+        Assert.Single(queued);
+        Assert.Equal(1, NetworkSearches);
+        var item = await GetItemAsync(itemId);
+        Assert.True(item.Enabled);
+        Assert.Equal(0, item.RepeatSearchCount);
     }
 
     [Fact]
@@ -393,7 +442,7 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
             itemId,
             DownloadRequestState.Active,
             Attempt(TransferStates.Completed | TransferStates.Errored, endedMinutesAgo: 180, removed: true),
-            Attempt(TransferStates.Completed | TransferStates.Rejected, endedMinutesAgo: 90));
+            Attempt(TransferStates.Completed | TransferStates.Rejected, endedMinutesAgo: 1, removed: true));
 
         // The item was not left switched off with nothing in: it is free to look for another source...
         Assert.True(await ShouldSearchAsync(itemId));
@@ -659,6 +708,86 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         Assert.True(await ShouldSearchAsync(itemId, service));
     }
 
+    [Theory]
+    [InlineData(100, DownloadRequestState.Active)] // automatic retry restarts it at the same peer for two hours
+    [InlineData(200, DownloadRequestState.Failed)] // nothing restarted it after all
+    public async Task Cycle_FailedDownloadThatIsNotGivenUpOn_IsWaitedForUntilItsRestartsCouldHaveRunOut(int endedMinutesAgo, DownloadRequestState expected)
+    {
+        var itemId = await AddItemAsync();
+        var requestId = await AddRequestAsync(
+            itemId,
+            DownloadRequestState.Active,
+            Attempt(TransferStates.Completed | TransferStates.Errored, endedMinutesAgo, noAutoRetry: true));
+
+        await ShouldSearchAsync(itemId);
+
+        Assert.Equal(expected, await GetRequestStateAsync(requestId));
+    }
+
+    [Fact]
+    public async Task Cycle_DownloadTheUserCancelled_SwitchesTheItemOffWithoutTryingAnotherSource()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+        Assert.True(await CycleAsync(itemId));
+        await EndDownloadAsync("peer-a", Track, exception: DownloadService.CancelledByUserMessage, failedAs: TransferStates.Cancelled);
+
+        Assert.False(await CycleAsync(itemId));
+
+        Assert.Single(queued);
+        Assert.Equal(1, NetworkSearches);
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    [Fact]
+    public async Task FollowUp_DownloadGivenUpOn_TheNextResultIsQueuedAtOnce()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+        var service = CreateService(connected: true);
+        await using (var context = new WishlistDbContext(wishlistOptions))
+        {
+            await service.ProcessItemInCycleAsync(await context.WishlistItems.SingleAsync(i => i.Id == itemId), context, CancellationToken.None);
+        }
+
+        await EndDownloadAsync("peer-a", Track, exception: "Disk full");
+        downloads.Raise(d => d.DownloadGivenUp += null, await EndedAttemptAsync("peer-a"));
+        await service.FollowUpGivenUpDownloadsAsync(CancellationToken.None);
+
+        Assert.Equal(new[] { "peer-a", "peer-b" }, queued.Select(q => q.Username));
+        Assert.Equal(1, NetworkSearches);
+    }
+
+    [Fact]
+    public async Task FollowUp_DownloadTheUserCancelled_SwitchesTheItemOff_EvenWhileTheClientIsOffline()
+    {
+        var itemId = await AddItemAsync();
+        SetUpSearchFinding(("peer-a", Track), ("peer-b", Track));
+        var queued = SetUpEnqueue(itemId);
+
+        // offline, the item takes no next step: only the user's cancel can switch it off
+        var service = CreateService(connected: false);
+        await using (var context = new WishlistDbContext(wishlistOptions))
+        {
+            await service.ProcessItemInCycleAsync(await context.WishlistItems.SingleAsync(i => i.Id == itemId), context, CancellationToken.None);
+        }
+
+        await EndDownloadAsync("peer-a", Track, exception: DownloadService.CancelledByUserMessage, failedAs: TransferStates.Cancelled);
+        downloads.Raise(d => d.DownloadGivenUp += null, await EndedAttemptAsync("peer-a"));
+        await service.FollowUpGivenUpDownloadsAsync(CancellationToken.None);
+
+        Assert.Single(queued);
+        Assert.False((await GetItemAsync(itemId)).Enabled);
+    }
+
+    private async Task<SlskdTransfer> EndedAttemptAsync(string username)
+    {
+        await using var context = new TransfersDbContext(transfersOptions);
+        return await context.Transfers.AsNoTracking().SingleAsync(t => t.Username == username);
+    }
+
     private static SlskdTransfer Attempt(TransferStates state, int? endedMinutesAgo, bool removed = false, string filename = Track, string username = "peer", bool noAutoRetry = false)
         => new()
         {
@@ -677,8 +806,15 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
     private WishlistService CreateService(
         IDbContextFactory<TransfersDbContext>? transfersFactory = null,
         bool skipOwned = true,
-        int emptyResultRetryHours = 24)
+        int emptyResultRetryHours = 24,
+        bool connected = false)
     {
+        var client = new Mock<ISoulseekClient>();
+        if (connected)
+        {
+            client.SetupGet(c => c.State).Returns(SoulseekClientStates.Connected | SoulseekClientStates.LoggedIn);
+        }
+
         var ranking = new Mock<ISourceRankingService>();
         ranking
             .Setup(r => r.RankSourcesAsync(It.IsAny<IEnumerable<SourceCandidate>>(), It.IsAny<CancellationToken>()))
@@ -701,7 +837,7 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
             new Factory<WishlistDbContext>(() => new WishlistDbContext(wishlistOptions)),
             transfersFactory ?? new Factory<TransfersDbContext>(() => new TransfersDbContext(transfersOptions)),
             searches.Object,
-            Mock.Of<ISoulseekClient>(),
+            client.Object,
             new TestOptionsMonitor<slskd.Options>(options),
             ranking.Object,
             downloads.Object,
@@ -769,6 +905,20 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         return request.Id;
     }
 
+    // Marks the running download from that peer "keep waiting", as having waited that long in the peer's queue.
+    private async Task<Guid> MarkKeepWaitingAsync(string username, int waitedHours)
+    {
+        await using var transfers = new TransfersDbContext(transfersOptions);
+        var since = DateTime.UtcNow.AddHours(-waitedHours);
+        await transfers.Transfers
+            .Where(t => t.Username == username && t.EndedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.KeepWaiting, true)
+                .SetProperty(t => t.RequestedAt, since.AddMinutes(-1))
+                .SetProperty(t => t.EnqueuedAt, since));
+        return (await transfers.Transfers.SingleAsync(t => t.Username == username && t.EndedAt == null)).RequestId!.Value;
+    }
+
     // One turn of the background cycle for the item, with a new service and new database contexts.
     private async Task<bool> CycleAsync(Guid itemId)
     {
@@ -777,10 +927,16 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
         return await CreateService().ProcessItemInCycleAsync(item, context, CancellationToken.None);
     }
 
-    // Ends the download of that file from that peer just now: failed (with the exception given), or come in.
-    private async Task EndDownloadAsync(string username, string filename, bool succeeded = false, string? exception = null)
+    // Ends the download of that file from that peer just now: failed (with the exception given), or come in. A failed
+    // one is removed from the list as the download service does when it gives up on it.
+    private async Task EndDownloadAsync(string username, string filename, bool succeeded = false, string? exception = null, TransferStates failedAs = TransferStates.Errored)
     {
-        var state = succeeded ? TransferStates.Completed | TransferStates.Succeeded : TransferStates.Completed | TransferStates.Errored;
+        var state = succeeded ? TransferStates.Completed | TransferStates.Succeeded : TransferStates.Completed | failedAs;
+        var removed = !succeeded && DownloadService.IsGivenUp(
+            new SlskdTransfer { State = state, Exception = exception, EndedAt = DateTime.UtcNow },
+            () => [],
+            restarts: true,
+            DateTime.UtcNow);
         await using var transfers = new TransfersDbContext(transfersOptions);
         var requestIds = await transfers.Transfers
             .Where(t => t.Username == username && t.Filename == filename)
@@ -791,7 +947,8 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.State, state)
                 .SetProperty(t => t.EndedAt, DateTime.UtcNow)
-                .SetProperty(t => t.Exception, exception));
+                .SetProperty(t => t.Exception, exception)
+                .SetProperty(t => t.Removed, removed));
         if (succeeded)
         {
             await transfers.DownloadRequests
@@ -902,7 +1059,19 @@ public sealed class WishlistDownloadLifecycleTests : IDisposable
                     queued.Add((username, file));
                     Assert.Equal(itemId, file.WishlistItemId);
                     var attempt = Attempt(TransferStates.Queued | TransferStates.Remotely, endedMinutesAgo: null, filename: file.Filename, username: username, noAutoRetry: file.NoAutoRetry);
-                    await AddRequestAsync(itemId, DownloadRequestState.Active, attempt);
+                    if (file.RequestId is { } requestId)
+                    {
+                        // a further attempt of an existing request
+                        attempt.RequestId = requestId;
+                        await using var context = new TransfersDbContext(transfersOptions);
+                        context.Transfers.Add(attempt);
+                        await context.SaveChangesAsync();
+                    }
+                    else
+                    {
+                        await AddRequestAsync(itemId, DownloadRequestState.Active, attempt);
+                    }
+
                     enqueued.Add(attempt);
                 }
 

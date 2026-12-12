@@ -152,6 +152,12 @@ export const cancel = ({
   );
 };
 
+export const setKeepWaiting = ({ username, id, enabled }) =>
+  api.put(
+    `/transfers/downloads/${encodeURIComponent(username)}/${encodeURIComponent(id)}/keep-waiting`,
+    { enabled },
+  );
+
 export const clearCompleted = ({ direction }) => {
   return api.delete(`/transfers/${direction}s/all/completed`);
 };
@@ -193,14 +199,15 @@ export const isStateCancellable = (state) =>
 
 export const isStateRemovable = (state) => isStateTerminal(state);
 
+// DownloadService.IsPeerUnavailable keeps the same list: these downloads are restarted at the same peer for two hours
 const isRemoteUnavailableTransferError = (message = '') =>
   [
+    'appears to be offline',
     'Remote connection closed',
     'Connection reset by peer',
     'Failed to establish a direct or indirect message connection',
     'Failed to establish a direct or indirect transfer connection',
     'Download reported as failed by remote client',
-    'Transfer rejected:',
   ].some((token) => message.includes(token));
 
 /**
@@ -250,9 +257,10 @@ export const formatTransferState = (state, exception = '') => {
     case 'Completed, TimedOut':
       return 'Timed out';
     case 'Completed, Errored':
-      return isRemoteUnavailableTransferError(exception)
-        ? 'Peer unavailable'
-        : 'Error';
+      if (isRemoteUnavailableTransferError(exception)) return 'Peer unavailable';
+      if (!/Transfer\s+rejected:/i.test(exception)) return 'Error';
+    // a rejection reported as an error is shown (and given up on) as one
+    // falls through
     case 'Completed, Rejected': {
       const reason = getFailureReason(exception);
       return reason ? `Rejected (${reason})` : 'Rejected';

@@ -408,15 +408,12 @@ transfers:
     per_user_batch_size: 50 # downloads sent to one peer at a time; 0 = no limit
     auto_retry:
       enabled: true
-      retry_delay_seconds: 1800
+      retry_delay_seconds: 900
       check_interval_seconds: 300
-      max_attempts: 5
+      max_attempts: 0
       max_files_per_cycle: 10
       max_files_per_peer_per_cycle: 1
       peer_cooldown_seconds: 900
-      alternate_sources_enabled: true
-      max_alternate_source_searches_per_cycle: 1
-      alternate_source_size_tolerance_percent: 5
 ```
 
 The older `global` key is still accepted so existing deployments can upgrade without an immediate edit. New configuration should use `transfers`.
@@ -428,20 +425,49 @@ template settings remain effective when `destination.subdirectory` is absent.
 See [Transfer Operations](transfer-operations.md) for token behavior, API
 metadata, collision handling, and directory permissions.
 
-Download auto-retry is enabled by default, and `max_attempts: 5` bounds retry
-churn per persisted download request across process restarts. Existing legacy
-transfers without a request identity fall back to the process-lifetime guard.
-Attempts that ended because the application restarted, or because the peer's
-queue was full (`Too many files`, `Too many megabytes`), do not count towards
-`max_attempts`: neither says anything about the source.
-Set `max_attempts: 0` only when you explicitly want unlimited automatic retries. The loop is
-intentionally conservative for Soulseek network health: retries are delayed
-after a failure, scans are bounded globally, and each scan only contacts a small
-number of files per peer with a peer cooldown between attempts. When alternate
-sources are enabled, auto-retry first tries cooled-down local HashDb inventory
-candidates, then uses at most the configured number of bounded alternative-source
-searches per scan before falling back to the original
-peer. Mesh/swarm retry policies can be more aggressive because those paths use
+Download auto-retry is enabled by default. It restarts a failed download at the
+same peer only, never at another one: another source is chosen by hand, or, for a
+track-mode wishlist item, by the item itself. What it restarts, and when a failed
+download is given up on, is described under *Failed downloads* below.
+`max_attempts` (default `0`, unlimited) can bound the restarts per persisted
+download request across process restarts; the restarts end anyway when the
+download is given up on. Existing legacy transfers without a request identity
+fall back to the process-lifetime guard. Attempts that ended because the
+application restarted, or because the peer's queue was full (`Too many files`,
+`Too many megabytes`), do not count towards `max_attempts`. The loop is
+intentionally conservative for Soulseek network health: restarts are delayed by
+`retry_delay_seconds` after a failure, scans are bounded globally, and each scan
+only contacts a small number of files per peer with a peer cooldown between
+attempts. The older keys `alternate_sources_enabled`,
+`max_alternate_source_searches_per_cycle` and
+`alternate_source_size_tolerance_percent` are still accepted but have no effect.
+
+#### Failed downloads
+
+A failed download is removed from the downloads list as soon as it is given up
+on. Removal hides the row; it never deletes a file, and the row itself is
+deleted after `retention.transfers.removed`.
+
+| The download shows | What happens |
+|---|---|
+| Error | Removed at once. |
+| Rejected (also a rejection reported as an error, such as `Too many files`) | Removed at once. |
+| Timed out | Restarted once at the same peer; removed when it times out again. |
+| Peer unavailable (including a peer that is offline) | Restarted at the same peer every `retry_delay_seconds` (15 minutes by default); removed two hours after it first failed this way. |
+| Cancelled | Removed at once. One you cancelled yourself is not followed by another source. |
+| Queued, Remotely | Cancelled and removed after `auto_replace.queue_timeout_hours` (2 by default), unless it is marked "keep waiting". |
+
+Restarts need auto-retry: with `auto_retry.enabled: false`, every failed
+download is removed at once. A download that a restart of slskdN cut short is
+left for auto-retry to restart, and removed two hours after it ended if nothing
+restarted it. For a track-mode wishlist item, every removal makes the item try
+another version at once, the next result of its last search (see
+[wishlist.md](wishlist.md)). Any other download, one you started yourself or one
+of an album or discography item, is never moved to another peer automatically.
+The removal is checked when the download fails, and again every five minutes
+for downloads whose restarts ran out.
+
+Mesh/swarm retry policies can be more aggressive because those paths use
 slskdN-controlled transport budgets; direct Soulseek retry should stay
 respectful of remote client queue, file, and megabyte limits.
 
@@ -464,8 +490,8 @@ A peer with a lower limit still refuses a file with `Too many files` or
 `Too many megabytes`. That refusal is not final: the batch size for that peer
 drops to the number of files it did accept (until the next restart), and the
 refused file is queued again behind them under the same download request. Only
-when nothing else is waiting at that peer does the refusal stand, and
-auto-replace takes over.
+when nothing else is waiting at that peer does the refusal stand, and the
+download is removed like any other rejection.
 
 #### Auto-replace stuck downloads
 
@@ -473,21 +499,19 @@ auto-replace takes over.
 auto_replace:
   interval_seconds: 300
   size_threshold_percent: 0 # exact-size alternatives; raise this to allow a difference
-  max_retries: 3 # persisted replacement attempts per download request; 0 = unlimited
-  queue_timeout_hours: 12 # look for another source after this long in a peer's queue; 0 = never
+  queue_timeout_hours: 2 # cancel a download after this long in a peer's queue; 0 = never
 ```
 
-Auto-replace is a separate background feature from download auto-retry. It
-searches for an alternative source for terminal timeout/error/rejection states,
-then preserves the stable download-request identity when it swaps sources. The
-retry budget is persisted with the transfer history, and failed rows remain
-available for manual review. The legacy `transfers.download.auto_replace_*`
-aliases remain accepted for existing configurations.
+Auto-replace is a separate background feature from download auto-retry. It no
+longer moves a failed download to another peer by itself: a track-mode wishlist
+item follows up a failed download with the next result of its own search, and
+any other download is moved by hand. What auto-replace does in the background is cancel
+downloads that wait too long in a peer's queue, as described below. The legacy
+`transfers.download.auto_replace_*` aliases remain accepted for existing
+configurations.
 
-Neither auto-replace nor download auto-retry touches the downloads of a
-track-mode wishlist item: such an item follows up a failed download itself, with
-the next result of its own search (see [wishlist.md](wishlist.md)). Album and
-discography items and manually started downloads are handled as described here.
+A track-mode wishlist item cancels its own downloads after `queue_timeout_hours`
+in a peer's queue (see [wishlist.md](wishlist.md)).
 
 A download that keeps waiting in a peer's queue (`Queued, Remotely`) for
 `queue_timeout_hours` is treated as stuck as well. The wait is counted from the
@@ -496,12 +520,22 @@ ends the attempt and auto-retry queues a new one, which would otherwise start
 the clock again. Time spent waiting locally for a place in the batch of
 `per_user_batch_size` does not count, and a peer that is sending us another
 file, or did so within the last hour, is left alone: it is working through our
-queue. The queued download is only cancelled when an alternative is
-found; without one it keeps its place in the queue. Each search spent on a
-download buys it one more timeout period, so the `max_retries` searches are
-spread over time. Attempts that ended because the application restarted or
-because the peer's queue was full do not count towards `max_retries`.
+queue. Such a download is cancelled and removed, without a search for another
+source, whether auto-replace is on or off.
 Environment variable: `SLSKD_AUTO_REPLACE_QUEUE_TIMEOUT_HOURS`.
+
+**Keep waiting.** The hourglass button of a download in the downloads list
+switches the timeout off for that one download, for a file worth a longer
+wait. It is a mark on the download, not on the file: a retry of the same file
+from the same peer keeps it, a new download of the file does not. Past the
+timeout such a download stays in its queue. A download you started yourself
+simply keeps waiting. For a track-mode wishlist item, the next result of its
+last search is downloaded next to it under the same request; whichever comes in
+first is kept, and the other is cancelled. That second source is an ordinary
+download that times out in turn; only one runs next to the waiting one at a
+time, and auto-retry restarts it at its own peer as usual. When no result is
+left, the download keeps waiting; the item does not search the network again
+for it.
 
 An alternative has the same format as the file it replaces, with a size within
 `size_threshold_percent`. When no such source exists, another lossless format
@@ -1340,8 +1374,6 @@ retention:
 | `--retention-transfers-download-cancelled` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_CANCELLED` | Age limit for cancelled downloads, in minutes |
 | `--retention-transfers-download-rejected` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_REJECTED` | Age limit for downloads rejected by the remote user, in minutes |
 | `--retention-transfers-download-timed-out` | `SLSKD_RETENTION_TRANSFERS_DOWNLOAD_TIMED_OUT` | Age limit for timed out downloads, in minutes |
-
-Errored, cancelled, rejected and timed out downloads default to 1440 minutes (1 day); succeeded downloads are kept unless a limit is set.
 | `--retention-files-complete` | `SLSKD_RETENTION_FILES_COMPLETE` | Age limit for completed files on disk, in minutes |
 | `--retention-files-incomplete` | `SLSKD_RETENTION_FILES_INCOMPLETE` | Age limit for incomplete files on disk, in minutes |
 | `--retention-logs` | `SLSKD_RETENTION_LOGS` | Age limit for application logs, in days (minimum 2) |

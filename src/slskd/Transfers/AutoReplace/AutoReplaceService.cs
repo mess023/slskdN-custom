@@ -54,6 +54,14 @@ namespace slskd.Transfers.AutoReplace
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>The result of the auto-replace operation.</returns>
         Task<AutoReplaceResult> ProcessStuckDownloadsAsync(AutoReplaceRequest request, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        ///     Cancels, without looking for another source, the downloads that waited in a peer's queue for longer
+        ///     than auto_replace.queue_timeout_hours. Runs while auto-replace is off (when it is on, its cycle does the
+        ///     same); downloads marked "keep waiting" are left alone.
+        /// </summary>
+        /// <returns>The number of downloads cancelled.</returns>
+        int CancelTimedOutQueuedDownloads();
     }
 
     /// <summary>
@@ -334,24 +342,22 @@ namespace slskd.Transfers.AutoReplace
         /// <inheritdoc/>
         public IEnumerable<SlskdTransfer> GetStuckDownloads()
         {
+            // Only a download that keeps waiting in a peer's queue is stuck. A failed download is never moved to
+            // another peer here: a wishlist track item tries its next result itself, and any other download is moved
+            // by hand only. The time filter is applied below, across attempts: the current attempt alone starts over
+            // at every restart.
+            var queueTimeoutHours = OptionsMonitor.CurrentValue?.AutoReplace.QueueTimeoutHours ?? 0;
+            if (queueTimeoutHours <= 0)
+            {
+                return new List<SlskdTransfer>();
+            }
+
             var exclusions = OptionsMonitor.CurrentValue?.Filters.Download.Exclude ?? Array.Empty<string>();
-            var stuckDownloads = Transfers.Downloads
-                .List(t => StuckStates.Any(s => t.State == s))
-                .Where(download => !download.NoAutoRetry) // its owner tries the next source itself
+            var waiting = Transfers.Downloads
+                .List(t => t.State == QueuedRemotely)
+                .Where(download => download.State == QueuedRemotely && !download.NoAutoRetry && !download.KeepWaiting)
                 .Where(download => !DownloadFilter.IsExcluded(download.Filename, exclusions))
                 .ToList();
-
-            // A download that keeps waiting in a peer's queue is stuck too, although it has not failed. The time
-            // filter is applied below, across attempts: the current attempt alone starts over at every restart.
-            var queueTimeoutHours = OptionsMonitor.CurrentValue?.AutoReplace.QueueTimeoutHours ?? 0;
-            var known = stuckDownloads.Select(download => download.Id).ToHashSet();
-            var waiting = queueTimeoutHours > 0
-                ? Transfers.Downloads
-                    .List(t => t.State == QueuedRemotely)
-                    .Where(download => download.State == QueuedRemotely && !download.NoAutoRetry && known.Add(download.Id))
-                    .Where(download => !DownloadFilter.IsExcluded(download.Filename, exclusions))
-                    .ToList()
-                : new List<SlskdTransfer>();
 
             // A peer that is sending us something right now, or did so within the last hour, is working through our
             // files one by one: the rest of an album waits in its queue by design and is not stuck.
@@ -368,14 +374,12 @@ namespace slskd.Transfers.AutoReplace
                 waiting.RemoveAll(download => delivering.Contains(download.Username));
             }
 
-            var maxRetries = OptionsMonitor.CurrentValue?.AutoReplace.MaxRetries ?? 0;
-            if (maxRetries == 0 && waiting.Count == 0)
+            if (waiting.Count == 0)
             {
-                return stuckDownloads;
+                return waiting;
             }
 
-            var requestIds = stuckDownloads
-                .Concat(waiting)
+            var requestIds = waiting
                 .Where(download => download.RequestId.HasValue)
                 .Select(download => download.RequestId!.Value)
                 .Distinct()
@@ -395,50 +399,19 @@ namespace slskd.Transfers.AutoReplace
                     ? attempts
                     : Array.Empty<SlskdTransfer>();
 
+            // A waiting download is due once, after one timeout period at its current peer: it is cancelled then,
+            // without a search for another source.
             var now = DateTime.UtcNow;
-            stuckDownloads.AddRange(waiting.Where(download =>
-                IsQueueTimeoutDue(WaitingSince(download, AttemptsOf(download)), download.AutoReplaceAttempts, queueTimeoutHours, now)));
-
-            if (maxRetries == 0)
-            {
-                return stuckDownloads;
-            }
-
-            return stuckDownloads.Where(download =>
-            {
-                // An attempt that a restart cut short, or that the peer put off because its queue was full, is not a
-                // replacement. Counting those used up the budget of exactly the downloads that waited longest.
-                var replacementCount = Math.Max(
-                    download.AutoReplaceAttempts,
-                    Math.Max(0, AttemptsOf(download).Count(attempt => !WasPutOff(attempt)) - 1));
-
-                if (replacementCount < maxRetries)
-                {
-                    return true;
-                }
-
-                // a download that simply keeps waiting in a queue would add this line every cycle for as long as it waits
-                if (download.State == QueuedRemotely)
-                {
-                    return false;
-                }
-
-                Log.Information(
-                    "Auto-replace retry limit reached for {Filename} ({Attempts} replacement cycles, max retries {MaxRetries})",
-                    LoggingSanitizer.SanitizeFilePath(CleanTrackTitle(download.Filename)),
-                    replacementCount,
-                    maxRetries);
-                return false;
-            });
+            return waiting
+                .Where(download => IsQueueTimeoutDue(WaitingSince(download, AttemptsOf(download)), queueTimeoutHours, now))
+                .ToList();
         }
 
         /// <summary>
-        ///     True when a download waiting in a peer's queue is due for (another) alternative-source search. Every
-        ///     search already spent on it buys one more timeout period, so the searches are spread out instead of
-        ///     using up the whole retry budget within minutes.
+        ///     True when a download has waited in a peer's queue for one timeout period.
         /// </summary>
-        internal static bool IsQueueTimeoutDue(DateTime waitingSince, int searchesSpent, int timeoutHours, DateTime now)
-            => now - waitingSince >= TimeSpan.FromHours((double)timeoutHours * (searchesSpent + 1));
+        internal static bool IsQueueTimeoutDue(DateTime waitingSince, int timeoutHours, DateTime now)
+            => now - waitingSince >= TimeSpan.FromHours(timeoutHours);
 
         /// <summary>
         ///     The moment a download's request first stood in the queue of the peer it is waiting at now. A restart
@@ -469,14 +442,6 @@ namespace slskd.Transfers.AutoReplace
 
             return since;
         }
-
-        /// <summary>
-        ///     True for an attempt that ended without the source having failed: the application was restarted, or the
-        ///     peer's queue was full at that moment.
-        /// </summary>
-        internal static bool WasPutOff(SlskdTransfer attempt)
-            => string.Equals(attempt.Exception, Application.ApplicationShutdownTransferExceptionMessage, StringComparison.Ordinal)
-                || DownloadService.IsQueueLimitRejection(attempt);
 
         /// <summary>
         ///     Decides whether a search result may stand in for the wanted file, and how far its size is off (percent,
@@ -913,169 +878,79 @@ namespace slskd.Transfers.AutoReplace
         }
 
         /// <inheritdoc/>
-        public async Task<AutoReplaceResult> ProcessStuckDownloadsAsync(
+        public Task<AutoReplaceResult> ProcessStuckDownloadsAsync(
             AutoReplaceRequest request,
             CancellationToken cancellationToken = default)
         {
             var result = new AutoReplaceResult();
 
-            var stuckDownloads = GetStuckDownloads().ToList();
-            if (stuckDownloads.Count == 0)
-            {
-                return result;
-            }
-
-            Log.Information("Processing {Count} stuck downloads for auto-replacement", stuckDownloads.Count);
-
-            // Track processed to avoid duplicates
-            var processedTracks = new HashSet<string>();
-
-            foreach (var download in stuckDownloads)
+            // only downloads that waited too long in a peer's queue are stuck; they are cancelled, without a search
+            // for another source
+            foreach (var download in GetStuckDownloads())
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
                     break;
                 }
 
-                var trackKey = download.Filename.ToLowerInvariant();
-                if (processedTracks.Contains(trackKey))
+                var cancelled = CancelWaitingDownload(download);
+                if (cancelled)
+                {
+                    result.Failed++;
+                }
+                else
                 {
                     result.Skipped++;
-                    continue;
                 }
 
-                processedTracks.Add(trackKey);
-
-                var detail = new ReplacementDetail
+                result.Details.Add(new ReplacementDetail
                 {
                     OriginalFilename = download.Filename,
                     OriginalUsername = download.Username,
-                };
-
-                try
-                {
-                    // Record this as a failure for ranking purposes
-                    await RankingService.RecordFailureAsync(download.Username, cancellationToken);
-
-                    // Find alternatives
-                    var (alternatives, searchBudgetExceeded) = await FindAlternativesWithStatusAsync(
-                        new FindAlternativeRequest
-                        {
-                            Username = download.Username,
-                            Filename = download.Filename,
-                            Size = download.Size,
-                            Length = download.Length,
-                            Threshold = request.Threshold,
-                        },
-                        cancellationToken);
-
-                    if (searchBudgetExceeded)
-                    {
-                        detail.Error = "Search safety budget exhausted; deferred to a later auto-replace cycle";
-                        result.Skipped++;
-                        result.Details.Add(detail);
-                        Log.Information("Stopping auto-replace cycle early because the Soulseek search safety budget is exhausted");
-                        break;
-                    }
-
-                    if (!RecordAutoReplaceAttempt(download))
-                    {
-                        detail.Error = "The download changed state during the cycle; left alone";
-                        result.Skipped++;
-                        result.Details.Add(detail);
-                        continue;
-                    }
-
-                    // Find the best candidate within threshold
-                    var bestCandidate = alternatives
-                        .Where(c => c.SizeDiffPercent <= request.Threshold)
-                        .FirstOrDefault();
-
-                    if (bestCandidate == null)
-                    {
-                        detail.Error = "No suitable alternative found";
-                        result.Failed++;
-                        result.Details.Add(detail);
-                        continue;
-                    }
-
-                    detail.NewUsername = bestCandidate.Username;
-                    detail.NewFilename = bestCandidate.Filename;
-                    detail.SizeDiffPercent = bestCandidate.SizeDiffPercent;
-
-                    // Replace the download
-                    var replaced = await ReplaceDownloadAsync(
-                        new ReplaceDownloadRequest
-                        {
-                            OriginalId = download.Id.ToString(),
-                            OriginalUsername = download.Username,
-                            NewUsername = bestCandidate.Username,
-                            NewFilename = bestCandidate.Filename,
-                            NewSize = bestCandidate.Size,
-                        },
-                        cancellationToken);
-
-                    if (replaced)
-                    {
-                        detail.Success = true;
-                        result.Replaced++;
-                        Log.Information("Replaced: {Original} -> {New} (diff: {Diff:F1}%)",
-                            LoggingSanitizer.SanitizeFilePath(CleanTrackTitle(download.Filename)),
-                            LoggingSanitizer.SanitizeFilePath(CleanTrackTitle(bestCandidate.Filename)),
-                            bestCandidate.SizeDiffPercent);
-                    }
-                    else
-                    {
-                        detail.Error = "Failed to enqueue replacement";
-                        result.Failed++;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    detail.Error = "Auto-replace processing failed";
-                    result.Failed++;
-                    Log.Error("Error processing {Filename}: {Exception}",
-                        LoggingSanitizer.SanitizeFilePath(CleanTrackTitle(download.Filename)),
-                        LoggingSanitizer.SanitizeExternalIdentifier(ex.ToString()));
-                }
-
-                result.Details.Add(detail);
-
-                // Brief delay between operations
-                await Task.Delay(500, cancellationToken);
+                    Error = cancelled
+                        ? "Waited too long in the peer's queue; cancelled without a search for another source"
+                        : "The download changed state during the cycle; left alone",
+                });
             }
 
-            Log.Information("Auto-replace complete: {Replaced} replaced, {Failed} failed, {Skipped} skipped",
-                result.Replaced,
-                result.Failed,
-                result.Skipped);
+            if (result.Details.Count > 0)
+            {
+                Log.Information("Auto-replace complete: {Failed} cancelled, {Skipped} skipped", result.Failed, result.Skipped);
+            }
 
-            return result;
+            return Task.FromResult(result);
+        }
+
+        /// <inheritdoc/>
+        public int CancelTimedOutQueuedDownloads()
+        {
+            var cancelled = 0;
+            foreach (var download in GetStuckDownloads().Where(download => download.State == QueuedRemotely))
+            {
+                if (CancelWaitingDownload(download))
+                {
+                    cancelled++;
+                }
+            }
+
+            return cancelled;
         }
 
         /// <summary>
-        ///     Counts a replacement search on the download's current row, not on the snapshot the cycle started with:
-        ///     writing the minutes-old snapshot back would undo what happened since (a download that came in would be
-        ///     queued again, with its file name gone).
+        ///     Cancels a download that waited too long in a peer's queue, unless it has moved on since the snapshot
+        ///     (a download that has started must not be cancelled).
         /// </summary>
-        /// <returns>False when the download has moved on since the snapshot; it is then left alone.</returns>
-        private bool RecordAutoReplaceAttempt(SlskdTransfer download)
+        private bool CancelWaitingDownload(SlskdTransfer download)
         {
-            // ponytail: read-then-write of the fresh row leaves a window of milliseconds instead of minutes; a
-            // column-only update needs a new IDownloadService method if that window ever matters.
             var current = Transfers.Downloads.Find(t => t.Id == download.Id);
-            if (current == default || current.State != download.State)
+            if (current == default || current.State != QueuedRemotely || !Transfers.Downloads.TryCancel(download.Id))
             {
                 return false;
             }
 
-            current.AutoReplaceAttempts = Math.Max(current.AutoReplaceAttempts, download.AutoReplaceAttempts) + 1;
-            Transfers.Downloads.Update(current);
-            download.AutoReplaceAttempts = current.AutoReplaceAttempts;
+            Log.Information("Cancelled the download of {Filename} from {Username}: it waited in the peer's queue for too long",
+                LoggingSanitizer.SanitizeFilePath(CleanTrackTitle(download.Filename)),
+                LoggingSanitizer.SanitizeExternalIdentifier(download.Username));
             return true;
         }
 

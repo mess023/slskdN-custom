@@ -150,15 +150,15 @@ public sealed class EnvironmentVariableConfigurationSourceTests
     }
 
     [Fact]
-    public void FailedDownloadRetention_DefaultsToOneDay()
+    public void DownloadRetention_DefaultsToUnset()
     {
         var download = new slskd.Options().Retention.Transfers.Download;
 
         Assert.Null(download.Succeeded);
-        Assert.Equal(1440, download.Errored);
-        Assert.Equal(1440, download.Cancelled);
-        Assert.Equal(1440, download.Rejected);
-        Assert.Equal(1440, download.TimedOut);
+        Assert.Null(download.Errored);
+        Assert.Null(download.Cancelled);
+        Assert.Null(download.Rejected);
+        Assert.Null(download.TimedOut);
     }
 
     [Fact]

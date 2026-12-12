@@ -68,6 +68,15 @@ namespace slskd.Transfers
         [JsonIgnore]
         public bool NoAutoRetry { get; set; }
 
+        /// <summary>
+        ///     Gets or sets a value indicating whether this download keeps waiting in the peer's queue past the queue
+        ///     timeout (auto_replace.queue_timeout_hours) instead of being cancelled. Once that time has passed, a
+        ///     second source may be downloaded next to it; the first one to come in is kept and the other cancelled.
+        ///     Switched per download in the downloads list. Only IDownloadService.SetKeepWaiting writes it: a full
+        ///     update of the row leaves it alone, so a stale copy of a running download cannot switch it back.
+        /// </summary>
+        public bool KeepWaiting { get; set; }
+
         public DateTime? NextAttemptAt { get; set; }
 
         public TransferStates State { get; set; } = TransferStates.None;
