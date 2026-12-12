@@ -84,8 +84,9 @@ namespace slskd.Wishlist
 
         /// <summary>
         ///     True when the title is in the file name itself. Folder names do not count, with one exception: the
-        ///     artist may be left out of the file name when a folder names exactly that artist ("Artist" or
-        ///     "Artist - Album"). The search text is "artist title", so the artist is the words in front.
+        ///     artist may be left out of the file name when a folder names that artist ("Artist", "Artist - Album",
+        ///     or several artists such as "Composer, Artist"). The search text is "artist title", so the artist is the
+        ///     words in front.
         /// </summary>
         /// <remarks>
         ///     ponytail: the split between artist and title is taken from a folder name, not known; a search text
@@ -108,14 +109,14 @@ namespace slskd.Wishlist
             }
 
             // only the leading words may be missing, the title after them must be complete, and a folder must name
-            // exactly those words as its artist
+            // those words as (one of) its artists
             if (missing <= 0 || !wanted.Skip(missing).All(present.Contains))
             {
                 return false;
             }
 
             var artist = wanted.Take(missing).ToList();
-            return FolderArtists(filename).Any(folderArtist => folderArtist.SequenceEqual(artist));
+            return FolderArtists(filename).Any(folderArtist => artist.All(folderArtist.Contains));
         }
 
         private static List<string> Significant(IEnumerable<string> words)

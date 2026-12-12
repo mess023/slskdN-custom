@@ -187,7 +187,7 @@ namespace slskd.Transfers.Downloads
         private static bool IsAudioFile(string filename)
         {
             var extension = GetExtension(filename);
-            return extension is ".flac" or ".mp3" or ".m4a" or ".aac" or ".ogg" or ".opus" or ".wav" or ".alac";
+            return extension is ".flac" or ".mp3" or ".m4a" or ".aac" or ".ogg" or ".opus" or ".wav" or ".alac" or ".aiff" or ".aif" or ".ape" or ".wv";
         }
 
         private static string GetExtension(string filename)

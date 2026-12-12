@@ -47,6 +47,8 @@ public class TrackTitleMatchTests
     [InlineData("Artist feat Other Title", @"Music\Artist ft. Other - Title.flac", true)]
     [InlineData("Artist Name Song Title", @"Artist Name\01 - Song Title.flac", true)] // the artist only in the folder
     [InlineData("Artist Name Song Title", @"Artist Name - Best Of\01 - Song Title.flac", true)]
+    [InlineData("Jean Joël Barbier Gnossienne No 1", @"musique\Erik Satie, Jean-Joël Barbier\Gymnopédies (2002)\08 Gnossienne No. 1.flac", true)] // one of the folder's artists
+    [InlineData("Jean Joël Barbier Gnossienne No 1", @"music\Erik Satie\08 Gnossienne No. 1.flac", false)] // another artist's folder
     [InlineData("Artist Name Song Title", @"Artist Name - Song\01 - Title.flac", false)] // part of the title only in a folder
     [InlineData("Radio Slave Don t Stop No Sleep", @"Radio Slave - Don't Stop\No Sleep.flac", false)]
     [InlineData("Artist Name Song Title", @"Misc\01 - Song Title.flac", false)] // the artist nowhere

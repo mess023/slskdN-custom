@@ -1605,6 +1605,28 @@ public partial class DownloadServiceTests
         Assert.Equal(transfers.Take(10).Select(transfer => transfer.Id), plan.Select(transfer => transfer.Id));
     }
 
+    [Theory]
+    [InlineData("track.aiff")]
+    [InlineData("track.aif")]
+    [InlineData("track.ape")]
+    [InlineData("track.wv")]
+    public async Task CreateRetryPlanAsync_RestartsLosslessFormats(string filename)
+    {
+        var now = DateTime.UtcNow;
+        var failed = CreateFailedDownload("alice", filename, now.AddMinutes(-20));
+
+        var plan = await DownloadAutoRetryService.CreateRetryPlanAsync(
+            ToAsyncSequence(new[] { failed }, () => { }),
+            new HashSet<Guid>(),
+            new System.Collections.Concurrent.ConcurrentDictionary<string, int>(),
+            new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>(),
+            new slskd.Options.GlobalOptions.GlobalDownloadOptions.AutoRetryOptions(),
+            now,
+            CancellationToken.None);
+
+        Assert.Equal(failed.Id, Assert.Single(plan).Id);
+    }
+
     [Fact]
     public async Task CreateRetryPlanAsync_WaitsForEarlierUnderfilledPeerGroups()
     {
