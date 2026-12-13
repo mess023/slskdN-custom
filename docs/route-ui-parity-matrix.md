@@ -12,7 +12,6 @@ This matrix tracks backend surface area against visible UI coverage. It is inten
 | Shares/library | `/api/v0/shares`, scan endpoints | Shares/config pages | Covered | Confirm scan status wording after backend changes. |
 | Configuration | `/api/v0/options`, system config surfaces | Options/System pages | Mostly covered | Route policy, inventory generator, inventory freshness check, baseline gates, and active legacy alias tranches are implemented. |
 | Logs/diagnostics | `/api/v0/logs`, health/status routes | System pages | Mostly covered | Add consolidated diagnostics card for mesh/runtime warnings. |
-| Player | local audio queue/state plus file endpoints | Persistent player bar | Covered locally | Document browser-only limitations; backend streaming parity remains bounded by available file APIs. |
 | Mesh transport | `/api/v0/mesh/*`, `/api/v0/mesh/health/*` | System > Mesh | Covered | Continue unit coverage for transport preference display and error states. |
 | Soulseek mesh rendezvous | `/api/v0/soulseek/mesh-rendezvous/*` | System > Mesh | Implemented | Default disabled; keep privacy warning and explicit opt-in. |
 | Mesh evidence policy | Local UI policy storage | System > Mesh | Covered | Local-only by design; no backend sync without explicit privacy review. |

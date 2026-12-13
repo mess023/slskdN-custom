@@ -2,6 +2,8 @@
 
 **Goal:** Enable "befriend → group → share → recipient backfill download → recipient stream" workflow via WebUI without requiring users to paste 200-char peerIds.
 
+> **Status:** share streaming (the recipient Stream action and its share-ticket path) and the recipient Backfill action were later removed. Recipients can still open a share's contents in Shared with me. The stream and backfill steps below describe the original design.
+
 **Principle:** Clean separation between:
 - **Canonical identity** (cryptographic, stable, verifiable): `PeerId` / public key
 - **Display name / nickname** (human-friendly, mutable): "Music laptop", "Library PC", etc.
@@ -397,6 +399,8 @@ public interface IContactRepository
 
 ### 5.2 Share Consumption → Resolve Endpoints
 
+> **Status:** removed. The recipient Stream and Backfill actions no longer exist.
+
 **When recipient clicks "Stream" or "Backfill":**
 1. Look up Contact by `ShareGrant.AudienceId` (if it's a PeerId)
 2. Get `Contact.CachedEndpointsJson` or fetch fresh profile
@@ -442,6 +446,8 @@ var bestEndpoint = endpoints.OrderBy(e => e.Priority).FirstOrDefault();
 **Actions:**
 - "Backfill downloads" → resolves endpoint from Contact → downloads from peer
 - "Stream now" → resolves endpoint → streams from peer
+
+> **Status:** both actions were later removed.
 
 ---
 
@@ -523,8 +529,8 @@ With two peers (A and B) on the same LAN:
 6. On A: create ShareList "Booty" and add 3 fixture items
 7. On A: share "Booty" to "Crew" with stream+download allowed
 8. On B: Shared with me → see "Booty" (from "Pirate A")
-9. On B: click Stream on an item → playback works with seek
-10. On B: click Backfill downloads → file downloads from A
+9. On B: click Stream on an item → playback works with seek (removed)
+10. On B: click Backfill downloads → file downloads from A (removed)
 11. (Optional) B now re-shares to a third peer if policy permits
 
 If you can do that, your MVP is real.

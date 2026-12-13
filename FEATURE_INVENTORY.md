@@ -11,7 +11,7 @@ The `stable` status below and the `chore(release): update stable metadata ...` v
 
 Practical rule: until a feature is marked `stable` in the **Status** column, do not describe it as stable/production-ready/done in any user-facing text.
 
-Current state (recount 2026-10-02): the **Status** column is fully classified — `stable` 5, `experimental` 51, `design-only` 6, `broken` 1, `moved-to-slskr` 1, `unknown` 0. The 49 `unknown` values in the **Tests** column and 10 in **Live smoke test** track verification coverage, not feature maturity. The standing caveat is that 51 features are `experimental`: user-facing docs should present those as experimental, not stable.
+Current state (recount 2026-12-13): the **Status** column is fully classified — `stable` 5, `experimental` 48, `design-only` 6, `broken` 1, `moved-to-slskr` 1, `unknown` 0. The 46 `unknown` values in the **Tests** column and 10 in **Live smoke test** track verification coverage, not feature maturity. The standing caveat is that 48 features are `experimental`: user-facing docs should present those as experimental, not stable.
 
 ## Status values
 
@@ -56,9 +56,6 @@ Current state (recount 2026-10-02): the **Status** column is fully classified �
 | Pushover notifications | Mobile notifications | notification options | integration services | notification endpoints/status | System/Integrations | notification integration services | unknown | provider smoke | experimental | gate | Third-party egress disclosure required. |
 | Tabbed browsing | Multiple browse tabs | browser local state | UI only | browse APIs | Browse UI | web components | unknown | browser smoke | experimental | needs-test | UI-only unless server caching claimed. |
 | Unified smart source ranking | Source selection based on history | ranking options | ranking services | `/api/v0/ranking` if present | Badges/source sort | ranking services | unknown | unknown | experimental | needs-test | Needs exact scoring docs/tests. |
-| Now Playing / scrobble | Updates profile from media players | nowplaying/integration options | nowplaying services | nowplaying/webhook endpoints | System/Player | nowplaying services | unknown | provider smoke | experimental | gate | Must document privacy/profile mutation. |
-| Integrated web player | Local shared/downloaded playback | player options | streaming/player services | stream endpoints | footer player | streaming/player services | unknown | browser playback smoke | experimental | gate | Verify auth/range/root containment. |
-| Listening parties | Pod/listen-along metadata | listening-party/pod options | listening party services | party endpoints | Player/Pod UI | listening party services | unknown | mesh smoke | experimental | gate | Depends on pod/mesh status. |
 | Cancel transfers on ban | Ban cancels active transfer | blacklist/options | blacklist/transfer services | ban endpoints | user/block UI | blacklist + transfer services | unknown | live smoke | experimental | needs-test | Good candidate for stable after tests. |
 | File type restrictions per group | Upload group extension allowlist | transfers.groups.* | upload services | upload/group endpoints | System policies | upload policy logic | unknown | upload smoke | experimental | needs-test | Needs enforcement tests. |
 | Prometheus metrics dashboard | Built-in metrics UI | metrics options | metrics services | metrics endpoint | System/Metrics | prometheus/metrics services | unknown | local smoke | experimental | gate | Auth and password rules must be verified. |

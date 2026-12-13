@@ -270,14 +270,6 @@
   flex: 1 1 auto;
 }
 
-.pod-message-session .pod-listen-along-compact.ui.segment {
-  border-left: 0 !important;
-  border-radius: 0 !important;
-  border-right: 0 !important;
-  margin: 0 !important;
-  min-height: 36px;
-}
-
 .messaging-dock {
   align-items: center;
   display: flex;

@@ -133,7 +133,7 @@ Prevents directory traversal attacks.
 
 ## Content Safety
 
-Checks completed Soulseek, pod/mesh search, collection backfill, relay,
+Checks completed Soulseek, pod/mesh search, relay,
 multi-source, and VirtualSoulfind receives after their output streams close and
 before the receiver reports success. Alternate receive paths keep bytes in a
 staging directory and publish them only after policy accepts them. Dangerous
@@ -145,9 +145,7 @@ record their existing failure result.
 An empty `QuarantineDirectory` uses `<directories.downloads>/.quarantine`.
 Relative quarantine paths are resolved under the downloads root. Rejected
 outputs are moved there when `QuarantineSuspicious` is enabled and removed from
-their receive destination otherwise. Collection backfills preserve the
-manifest's filename when available; without a filename they use `.bin` rather
-than guessing an audio codec from `MediaKind`.
+their receive destination otherwise.
 
 | Setting | Default | Description |
 |---------|---------|-------------|

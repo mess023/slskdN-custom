@@ -26,7 +26,6 @@ This document records remediation rules for features that can publish data, disc
 | Pods/native sharing | Pod metadata and membership state | Pod services enabled; Gold Star explicitly opt-in | `feature.Pods` lifecycle gate plus exact-positive `SLSKDN_POD_GOLD_STAR_CLUB_AUTOJOIN=true` control | Gold Star creation, publication, and automatic enrollment are all dormant unless the environment variable is exactly `true`. |
 | Identity LAN discovery | Peer ID, friend code, display name, API port, and capabilities over mDNS | Startup advertising off by default; Nearby browsing is user-triggered | `feature.IdentityFriends` gates profile/contact/nearby APIs; `lan_discovery.advertise` separately gates startup advertising | Set `lan_discovery.advertise: true` to publish on the local network. |
 | Swarm jobs | Source/job status inside local web UI | Local view | Authenticated APIs | Modal is tied to active jobs; no standalone exposure. |
-| Web player | Local browser playback state and file access | User initiated | Existing auth/file APIs | Browser-local queue state should stay local unless explicitly synced. |
 
 ## Remediation checklist for new parity work
 

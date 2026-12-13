@@ -1,5 +1,7 @@
 # ADR-0014: Listed Radio Transport
 
+**Status**: Superseded - the listed-radio transport this ADR decides was removed with the browser player in December 2026
+
 ## Context
 
 Directory entries contain relative local stream paths. The browsing node cannot

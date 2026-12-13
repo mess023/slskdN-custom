@@ -49,11 +49,6 @@ if rg -n 'Object\.entries\((stats\.mappingsByDomain|lastSeenTimestamps|memberAff
   failed=1
 fi
 
-if rg -n '\(preset\.(shapes|sprites|waves) \|\| \[\]\)\.map' "$repo_root/src/web/src/components/Player/visualizers/nativeMilkdropEngine.js" >&2; then
-  printf 'Native MilkDrop preset lists must be guarded before map\n' >&2
-  failed=1
-fi
-
 if [ "$failed" -ne 0 ]; then
   exit 1
 fi

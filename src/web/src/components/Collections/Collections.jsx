@@ -2,8 +2,6 @@ import LocalizedText from "../Shared/LocalizedText";
 import { interfaceText, interfaceTextProps } from "../../lib/interfaceLocale";
 import { getApiErrorMessage } from '../../lib/apiErrorMessages';
 import * as collectionsAPI from '../../lib/collections';
-import * as streaming from '../../lib/streaming';
-import PlayCollectionItemButton from '../Player/PlayCollectionItemButton';
 import ErrorSegment from '../Shared/ErrorSegment';
 import LoaderSegment from '../Shared/LoaderSegment';
 import { TooltipButton } from '../Shared';
@@ -47,7 +45,6 @@ export default class Collections extends Component {
       collections: [],
       createModalOpen: false,
       editItem: null,
-      editFileTags: false,
       error: null,
       itemSearchLoading: false,
       itemSearchQuery: '',
@@ -58,8 +55,6 @@ export default class Collections extends Component {
       newCollectionType: 'Playlist',
       selectedCollection: null,
       selectedCollectionItems: [],
-      shareAllowDownload: true,
-      shareAllowStream: true,
       shareAudienceId: null,
       shareGroups: [],
       shareGroupsLoading: false,
@@ -275,8 +270,6 @@ export default class Collections extends Component {
   handleOpenShareModal = () => {
     const { shareGroups } = this.state;
     this.setState({
-      shareAllowDownload: true,
-      shareAllowStream: true,
       shareAudienceId: shareGroups[0]?.id ?? null,
       shareModalOpen: true,
     });
@@ -285,16 +278,12 @@ export default class Collections extends Component {
   handleCreateShare = async () => {
     const {
       selectedCollection,
-      shareAllowDownload,
-      shareAllowStream,
       shareAudienceId,
     } = this.state;
     if (!selectedCollection || !shareAudienceId) return;
 
     try {
       await collectionsAPI.createShare({
-        allowDownload: shareAllowDownload,
-        allowStream: shareAllowStream,
         audienceId:
           typeof shareAudienceId === 'string'
             ? shareAudienceId
@@ -317,7 +306,6 @@ export default class Collections extends Component {
       collections,
       createModalOpen,
       editItem,
-      editFileTags,
       error,
       itemSearchLoading,
       itemSearchQuery,
@@ -328,8 +316,6 @@ export default class Collections extends Component {
       newCollectionType,
       selectedCollection,
       selectedCollectionItems,
-      shareAllowDownload,
-      shareAllowStream,
       shareAudienceId,
       shareGroups,
       shareGroupsLoading,
@@ -531,7 +517,6 @@ export default class Collections extends Component {
                           </Table.Cell>
                           <Table.Cell>{item.mediaKind || interfaceText('Unknown')}</Table.Cell>
                           <Table.Cell>
-                            <PlayCollectionItemButton item={item} />
                             <Popup
                               content={interfaceText("Edit how this item appears in the collection without changing the audio file.")}
                               trigger={
@@ -540,24 +525,11 @@ export default class Collections extends Component {
                                     item: item.title || item.fileName || interfaceText('item'),
                                   })}
                                   icon="edit"
-                                  onClick={() => this.setState({ editFileTags: false, editItem: { ...item } })}
+                                  onClick={() => this.setState({ editItem: { ...item } })}
                                   size="small"
                                 />
                               }
                              {...interfaceTextProps("Edit how this item appears in the collection without changing the audio file.")}/>
-                            <Popup
-                              content={interfaceText("Edit the tags in this server audio file. Administrator access and write permission are required.")}
-                              trigger={
-                                <Button
-                                  aria-label={interfaceText('Edit {item} audio file tags', {
-                                    item: item.title || item.fileName || interfaceText('item'),
-                                  })}
-                                  icon="tags"
-                                  onClick={() => this.setState({ editFileTags: true, editItem: { ...item } })}
-                                  size="small"
-                                />
-                              }
-                             {...interfaceTextProps("Edit the tags in this server audio file. Administrator access and write permission are required.")}/>
                             <Popup
                               content={interfaceText("Remove this item from the collection without deleting the shared file.")}
                               trigger={
@@ -634,8 +606,6 @@ export default class Collections extends Component {
                       <Table.Row>
                         <Table.HeaderCell><LocalizedText source={"Collection"} /></Table.HeaderCell>
                         <Table.HeaderCell><LocalizedText source={"Audience"} /></Table.HeaderCell>
-                        <Table.HeaderCell><LocalizedText source={"Stream"} /></Table.HeaderCell>
-                        <Table.HeaderCell><LocalizedText source={"Download"} /></Table.HeaderCell>
                       </Table.Row>
                     </Table.Header>
                     <Table.Body>
@@ -649,12 +619,6 @@ export default class Collections extends Component {
                             {share.audienceType === 'ShareGroup'
                               ? <LocalizedText source={"Group {audienceId}"} values={{ "audienceId": (share.audienceId) }} />
                               : share.audienceId}
-                          </Table.Cell>
-                          <Table.Cell>
-                            {share.allowStream ? <LocalizedText source={"Yes"} /> : <LocalizedText source={"No"} />}
-                          </Table.Cell>
-                          <Table.Cell>
-                            {share.allowDownload ? <LocalizedText source={"Yes"} /> : <LocalizedText source={"No"} />}
                           </Table.Cell>
                         </Table.Row>
                       ))}
@@ -768,34 +732,6 @@ export default class Collections extends Component {
                       value={shareAudienceId}
                     />
                   </Form.Field>
-                  <Form.Field>
-                    <label htmlFor="share-allow-stream"><LocalizedText source={"Allow streaming"} /></label>
-                    <input
-                      checked={shareAllowStream}
-                      data-testid="share-policy-stream"
-                      id="share-allow-stream"
-                      onChange={(event) =>
-                        this.setState({
-                          shareAllowStream: event.target.checked,
-                        })
-                      }
-                      type="checkbox"
-                    />
-                  </Form.Field>
-                  <Form.Field>
-                    <label htmlFor="share-allow-download"><LocalizedText source={"Allow download"} /></label>
-                    <input
-                      checked={shareAllowDownload}
-                      data-testid="share-policy-download"
-                      id="share-allow-download"
-                      onChange={(event) =>
-                        this.setState({
-                          shareAllowDownload: event.target.checked,
-                        })
-                      }
-                      type="checkbox"
-                    />
-                  </Form.Field>
                 </Form>
               )}
             </Modal.Content>
@@ -818,7 +754,7 @@ export default class Collections extends Component {
 
           {/* Add Item Modal */}
           <Modal onClose={() => this.setState({ editItem: null })} open={Boolean(editItem)} size="small">
-            <Modal.Header>{editFileTags ? <LocalizedText source={"Edit audio file tags"} /> : <LocalizedText source={"Edit collection display metadata"} />}</Modal.Header>
+            <Modal.Header><LocalizedText source={"Edit collection display metadata"} /></Modal.Header>
             <Modal.Content>
               <Form>
                 {['title', 'artist', 'album'].map((field) => (
@@ -835,32 +771,20 @@ export default class Collections extends Component {
               <Popup content={interfaceText("Discard changes to this collection entry.")} trigger={
                 <Button onClick={() => this.setState({ editItem: null })}><LocalizedText source={"Cancel"} /></Button>
               }  {...interfaceTextProps("Discard changes to this collection entry.")}/>
-              <Popup content={interfaceText(editFileTags
-                ? 'Write tags to the server audio file and update its collection references.'
-                : 'Save this item’s display metadata without writing to the audio file.')} trigger={
+              <Popup content={interfaceText('Save this item’s display metadata without writing to the audio file.')} trigger={
                 <Button
                   disabled={!editItem || !selectedCollection}
                   onClick={async () => {
                     try {
-                      let shareScanStarted = true;
-                      if (editFileTags) {
-                        const response = await streaming.updatePlayerTags(editItem.contentId, {
-                          album: editItem.album || '',
-                          artist: editItem.artist || '',
-                          title: editItem.title || editItem.fileName || '',
-                        });
-                        shareScanStarted = response.data?.shareScanStarted !== false;
-                      } else {
-                        await collectionsAPI.updateCollectionItem(selectedCollection.id, editItem.id, {
-                          album: editItem.album || ' ',
-                          artist: editItem.artist || ' ',
-                          title: editItem.title || ' ',
-                        });
-                      }
+                      await collectionsAPI.updateCollectionItem(selectedCollection.id, editItem.id, {
+                        album: editItem.album || ' ',
+                        artist: editItem.artist || ' ',
+                        title: editItem.title || ' ',
+                      });
                       await this.loadCollectionItems(selectedCollection.id);
                       this.setState({
                         editItem: null,
-                        error: shareScanStarted ? null : interfaceText('Audio tags were saved, but the share scan could not start. Run a share scan to refresh the library.'),
+                        error: null,
                       });
                     } catch (saveError) {
                       this.setState({ error: getErrorMessage(saveError, 'Could not save display metadata') });

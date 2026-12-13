@@ -82,13 +82,12 @@ Goal: turn inbound trusted listening/library signals into local, privacy-aware r
 Existing anchors:
 - `SocialFederation/MusicLibraryActor.cs`
 - `SocialFederation/LibraryActorService.cs`
-- `NowPlaying/NowPlayingService`
 - `Identity/`
 - `DiscoveryGraph/`
 - `Mesh/Privacy/MessagePadder`
 
 Plan:
-1. Add a local `TasteRecommendationService` that consumes inbound LibraryActor/NowPlaying-style WorkRefs already accepted by federation policy.
+1. Add a local `TasteRecommendationService` that consumes inbound LibraryActor-style WorkRefs already accepted by federation policy.
 2. Weight candidates by trust tier, recency, graph proximity, and overlap with the user's Discovery Graph neighborhoods.
 3. Enforce a reveal threshold before display: default to at least k trusted contacts or realm members touching a track/release before surfacing it.
 4. Show recommendations as graph-aware WorkRef cards with reasons such as "near artists you complete" or "appeared in 3 trusted libraries."

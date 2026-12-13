@@ -20,7 +20,7 @@ Each finding references the source location it affects. Follow-ups that are out 
 | H10 | Profile endpoint `[AllowAnonymous]` by design | Medium | ✅ fixed (public payload now minimized to non-sensitive fields) |
 | H11 | Mesh TOFU re-pinning on pin-store loss | Medium | ✅ TOFU / re-pin workflow documented in `docs/SECURITY-GUIDELINES.md` |
 | H12 | DHT publishes residential IPs | Medium | ✅ `LanOnly` toggle + periodic warn + UI first-run disclosure shipped |
-| H13 | NowPlaying webhook vs Plex Bearer auth | Medium | ✅ scope-restricted API keys shipped; webhook requires `nowplaying` scope |
+| H13 | NowPlaying webhook vs Plex Bearer auth | Medium | ✅ scope-restricted API keys shipped; webhook requires `nowplaying` scope (NowPlaying later removed) |
 | H14 | MusicBrainz / AcoustID phone-home | Medium | ✅ README privacy callout added |
 | H15 | Federation enabled on local test host exposes actors if port-forwarded | Medium | ✅ already safe — defaults are `Enabled=false` + `Mode="Hermit"` |
 | H16 | Plaintext token fragments in audit artefacts / validation JSON | Medium | ✅ scrubbed or removed (paths and LAN IP redacted) |
@@ -137,6 +137,8 @@ Two complementary fixes shipped.
 **Status:** first-run UI disclosure is now complete in `System/Network` as a one-time modal that requires explicit acknowledgment on first public-DHT startup for that browser profile.
 
 ### H13 — NowPlaying webhook: scope-restricted API keys
+
+> **Later change:** the NowPlaying feature, including the webhook and `NowPlayingController`, was removed. The scope mechanism (`ApiKeyOptions.Scopes`, `RequireScopeAttribute`) remains, but no endpoint carries a scope mapping now, so an API key limited to the `nowplaying` scope is denied on every endpoint.
 
 Operators can now issue a dedicated scope-restricted API key for their media server instead of handing Plex/Jellyfin/Tautulli a full-access key. A new `ApiKeyOptions.Scopes` property (comma-separated tags, default `"*"` = universal for backward compatibility) propagates through API key authentication into a custom `slskd:scope` claim, which the new `[RequireScope("nowplaying")]` filter enforces on the webhook endpoint. Scopes also ride on the JWT when an API key is promoted to a short-lived JWT.
 

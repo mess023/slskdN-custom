@@ -410,12 +410,6 @@ namespace slskd
         public SongIdOptions SongId { get; init; } = new SongIdOptions();
 
         /// <summary>
-        ///     Gets web player options.
-        /// </summary>
-        [Validate]
-        public PlayerOptions Player { get; init; } = new PlayerOptions();
-
-        /// <summary>
         ///     Gets options for the Soulseek client.
         /// </summary>
         [Validate]
@@ -1881,7 +1875,7 @@ namespace slskd
             /// <summary>ShareGroups, Collections, ShareGrants, manifest, token. When false, related APIs return 404.</summary>
             public bool CollectionsSharing { get; init; } = true;
 
-            /// <summary>GET /api/v0/streams/{contentId} with range and token or normal auth. When false, streaming API returns 404.</summary>
+            /// <summary>GET /api/v0/streams/{contentId} with range and normal auth. When false, streaming API returns 404.</summary>
             public bool Streaming { get; init; } = true;
 
             /// <summary>Relay streaming fallback (controller proxies to agent). Defer; when false, relay/streams returns 404.</summary>
@@ -1946,48 +1940,6 @@ namespace slskd
         }
 
         /// <summary>
-        ///     Web player options.
-        /// </summary>
-        public class PlayerOptions
-        {
-            /// <summary>
-            ///     Gets external visualizer launcher options.
-            /// </summary>
-            public ExternalVisualizerOptions ExternalVisualizer { get; init; } = new ExternalVisualizerOptions();
-
-            /// <summary>
-            ///     External visualizer launcher options.
-            /// </summary>
-            public class ExternalVisualizerOptions
-            {
-                /// <summary>
-                ///     Gets a value indicating whether the authenticated launch endpoint is enabled.
-                /// </summary>
-                public bool Enabled { get; init; }
-
-                /// <summary>
-                ///     Gets the executable or launcher script path.
-                /// </summary>
-                public string? Path { get; init; }
-
-                /// <summary>
-                ///     Gets command-line arguments passed to the configured launcher.
-                /// </summary>
-                public string[] Arguments { get; init; } = Array.Empty<string>();
-
-                /// <summary>
-                ///     Gets the working directory for the configured launcher.
-                /// </summary>
-                public string? WorkingDirectory { get; init; }
-
-                /// <summary>
-                ///     Gets a display name for the configured launcher.
-                /// </summary>
-                public string Name { get; init; } = "MilkDrop3";
-            }
-        }
-
-        /// <summary>
         ///     Solid options (WebID, Solid-OIDC, Pod metadata).
         /// </summary>
         public class SolidOptions
@@ -2030,7 +1982,7 @@ namespace slskd
         public class SharingOptions : IValidatableObject
         {
             /// <summary>
-            ///     Base URL recipients can use to reach this instance's share streaming API.
+            ///     Base URL of this instance, announced to share recipients as the owner endpoint of each share grant.
             ///     Leave empty when this instance is not reachable by other peers.
             /// </summary>
             [EnvironmentVariable("SHARING_EXTERNAL_ENDPOINT")]
@@ -2039,17 +1991,17 @@ namespace slskd
             public string ExternalEndpoint { get; init; } = string.Empty;
 
             /// <summary>
-            ///     Exact private or loopback IP origins trusted for incoming share backfill requests.
-            ///     Only these origins may bypass the public-address outbound guard.
+            ///     Currently unused. Formerly the exact private or loopback IP origins trusted for incoming
+            ///     share backfill requests; kept so existing configurations still validate.
             /// </summary>
             [EnvironmentVariable("SHARING_TRUSTED_PRIVATE_OWNER_ORIGINS")]
-            [Description("exact private or loopback IP origins allowed for incoming share backfills")]
+            [Description("currently unused; kept for configuration compatibility")]
             [RequiresRestart]
             public string[] TrustedPrivateOwnerOrigins { get; init; } = Array.Empty<string>();
 
             /// <summary>
             ///     Base64-encoded key for HMAC-SHA256 signing of share tokens. Decoded key must be at least 32 bytes.
-            ///     When empty, IShareTokenService.Create throws. Used for token auth on streams and manifest.
+            ///     When empty, IShareTokenService.Create throws. Used for token auth on the share manifest.
             /// </summary>
             [Argument(default, "sharing-token-key")]
             [EnvironmentVariable("SHARING_TOKEN_KEY")]
@@ -3846,11 +3798,11 @@ namespace slskd
 
                     /// <summary>
                     ///     Gets the comma-separated list of scopes granted to the key. Use <c>*</c>
-                    ///     (the default) for universal access. HARDENING-2026-04-20 H13: scope a key
-                    ///     to e.g. <c>nowplaying</c> so a Plex/Jellyfin webhook token can only call
-                    ///     the now-playing endpoint, not the whole API.
+                    ///     (the default) for universal access. HARDENING-2026-04-20 H13: a key without <c>*</c>
+                    ///     may only call endpoints that require one of its scopes; every other endpoint
+                    ///     denies it.
                     /// </summary>
-                    [Description("optional; comma separated list of scope tags (e.g., 'nowplaying'). '*' = all scopes")]
+                    [Description("optional; comma separated list of scope tags (e.g., 'scope1,scope2'). '*' = all scopes")]
                     public string Scopes { get; init; } = "*";
 
                     /// <summary>

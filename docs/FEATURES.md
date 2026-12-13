@@ -17,30 +17,6 @@ DHT, and the mesh overlay transfer path, see [DHT and Mesh Architecture](DHT_MES
 - Chat rooms and private messages
 - Shares management and indexing
 
-### Now Playing / Scrobble Integration
-- **Webhook receiver** at `POST /api/v0/nowplaying/webhook` — auto-detects Plex, Jellyfin/Emby, and generic JSON payloads
-- **REST API** `GET/PUT/DELETE /api/v0/nowplaying` for programmatic control
-- **User description update** — when playing, appends `🎵 Listening to: Artist – Title` to the Soulseek peer description
-- Supported sources: Plex Media Server (multipart), Jellyfin/Emby (NotificationType JSON), Tautulli / generic JSON
-
-### Integrated Web Player
-- Persistent footer-safe player drawer for Collections and shared/downloaded local audio
-- Streams local audio through the integrated `/api/v0/streams/{contentId}` range endpoint
-- Transport controls: previous, next, rewind, fast-forward, play/pause, stop, local mute, collapse/expand
-- Browser Media Session metadata/actions for PWA/mobile lock-screen controls where supported
-- MilkDrop visualizer with inline, full-window, and native fullscreen modes
-- 10-band Web Audio equalizer with localStorage-backed presets
-- Lightweight spectrum analyzer and oscilloscope canvas
-- Synced LRCLIB lyrics pane keyed by current artist/title
-- Optional ListenBrainz `playing_now` and scrobble submission with browser-local token storage
-- Optional five-second crossfade between queue items
-- Document Picture-in-Picture spectrum window on supported Chromium browsers
-- Karaoke-style center-channel vocal reduction toggle
-- Browser-local listening history, stats, ratings, smart-radio seed handoffs,
-  queue manager, similar-track auto-fill, and keyboard shortcuts
-- Native MilkDrop3-compatible WebGL2/WebGPU backends are selectable for testing;
-  Butterchurn remains available and device/preset parity is still experimental
-
 ### SongID
 - Native source-identification workflow beside MusicBrainz in Search
 - Accepts YouTube URLs, Spotify URLs, direct text queries, and server-side local file paths
@@ -101,7 +77,7 @@ DHT, and the mesh overlay transfer path, see [DHT and Mesh Architecture](DHT_MES
 ### System Admin Surfaces
 - **Policies**: guided YAML for webhooks/scripts, transfer policy, security and
   access, search/network/DHT/rescue settings, retention, and share scan pressure
-- **Experience**: browser-local preferences for Search, Player, and Messages
+- **Experience**: browser-local preferences for Search and Messages
 - **Integrations**: VPN, Lidarr, metadata providers, notifications, source feeds,
   FTP, Servarr readiness, and media-server execution contracts
 - **Source Providers**: read-only acquisition provider capabilities and
@@ -162,8 +138,6 @@ DHT, and the mesh overlay transfer path, see [DHT and Mesh Architecture](DHT_MES
 - Panel state can collapse/restore without taking over the full page
 - Pod direct channels are hidden from the normal list so they do not duplicate
   Soulseek DMs
-- Listen Along controls are scoped to pod room/broadcast channels, not direct
-  messages
 
 ### Mesh Overlay Network
 - Public BitTorrent DHT rendezvous discovers mesh endpoints; the separate mesh DHT stores bounded metadata and service records over mesh connections
@@ -307,20 +281,6 @@ Application-specific fetch and relay capabilities without becoming a generic pro
 **Use Case**: Peer has slow Soulseek source, you have verified copy → serve chunks via fast mesh connection.
 
 **Default**: Enabled with conservative stream caps
-
-#### Integrated Web Player
-**Purpose**: Play streamable audio directly in the slskdN Web UI without an external media server.
-
-- **Persistent Player Dock**: Footer-safe player with collapse/expand drawer behavior.
-- **Transport Controls**: Play/pause, stop, previous/next, rewind, fast-forward, and browser-local mute.
-- **Collection Browser**: Modal collection picker with collection list, item list, and explicit play actions.
-- **Local File Browser**: Searchable modal over configured shared/downloaded local audio.
-- **Browser/PWA Support**: Inline browser audio plus Media Session metadata and action handlers where supported.
-- **Player Extras**: Optional MilkDrop visualizer, spectrum/oscilloscope analyzer, equalizer, synced lyrics, crossfade, karaoke-style center-channel reduction, and ListenBrainz now-playing/scrobble submission.
-
-**Use Case**: Queue a collection, audition downloaded audio, or follow a pod/listening-party stream from the browser while keeping playback local to the current device.
-
-**Docs**: [Listening Party and Player](listening-party.md)
 
 #### Trusted Relay Service
 **Purpose**: NAT traversal for your own nodes/friends via logical service names.
@@ -476,7 +436,7 @@ TrustedRelay:
 
 ### Identity & Friends (New)
 
-Human-friendly peer addressing and discovery system enabling the "befriend → group → share → recipient backfill download → recipient stream" workflow.
+Human-friendly peer addressing and discovery system enabling the "befriend → group → share" workflow.
 
 #### Features
 
@@ -564,15 +524,13 @@ solid:
 
 ### Streaming (New)
 
-HTTP range request support for content streaming with session limiting and authentication. This endpoint powers the integrated Web UI player and listening-party playback.
+HTTP range request support for content streaming with session limiting and authentication.
 
 #### Features
 
 - **Range Request Support**: Standard HTTP `Range` header support for seeking
-- **Session Limiting**: Configurable concurrent stream limits per content
-- **Token Authentication**: Share token-based authentication for recipients
-- **Content Resolution**: Automatic MIME type detection and file path resolution from indexed content, share grants, and allowed local share/download roots
-- **Player Integration**: Browser playback through the persistent player, collection browser, and local file browser
+- **Session Limiting**: Concurrent stream limit per authenticated user
+- **Content Resolution**: Automatic MIME type detection and file path resolution from indexed content and allowed local share/download roots
 
 #### Configuration
 ```yaml
@@ -643,6 +601,7 @@ Feature:
 
 - `POST /api/v0/searches/{searchId}/items/{itemId}/download` - Download a search result item (routes based on source)
 - `POST /api/v0/searches/{searchId}/items/{itemId}/stream` - Stream a pod result (returns 400 for scene results)
+- Both actions accept an optional JSON body `{ "username": "<response username>", "filename": "<full remote filename>" }` that identifies the file by a stable key (exact match; the `itemId` segment is then ignored, the web UI sends `key`); without a body the legacy `itemId` form `responseIndex[:fileIndex]` (server order) is still accepted. Key errors: 400 `invalid_item_key` (username or filename missing), 404 `file_not_found` (no match), 403 `file_locked` (locked file); a global download exclusion on the selected file returns 403 `download_blocked`.
 
 #### Remote Pod Downloads
 

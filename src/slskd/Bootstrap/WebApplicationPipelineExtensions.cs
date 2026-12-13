@@ -5,7 +5,6 @@ namespace slskd.Bootstrap;
 
 using System;
 using slskd.Relay;
-using slskd.ListeningParty;
 using slskd.Common.Security;
 using Asp.Versioning.ApiExplorer;
 using System.Collections.Generic;
@@ -366,12 +365,10 @@ public static class WebApplicationPipelineExtensions
             endpoints.MapHub<Transfers.API.TransfersHub>("/hub/transfers");
             var searchHub = endpoints.MapHub<SearchHub>("/hub/search");
             var songIdHub = endpoints.MapHub<slskd.SongID.API.SongIdHub>("/hub/songid");
-            var listeningPartyHub = endpoints.MapHub<ListeningPartyHub>("/hub/listening-party");
             if (optionsAtStartup.Web.EnforceSecurity)
             {
                 searchHub.RequireAuthorization(AuthPolicy.Any);
                 songIdHub.RequireAuthorization(AuthPolicy.Any);
-                listeningPartyHub.RequireAuthorization(AuthPolicy.Any);
             }
 
             var relayHub = endpoints.MapHub<RelayHub>("/hub/relay");

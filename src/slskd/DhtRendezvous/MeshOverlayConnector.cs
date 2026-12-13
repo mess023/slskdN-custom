@@ -512,14 +512,7 @@ public sealed class MeshOverlayConnector : IMeshOverlayConnector
         };
 
         var reply = await _serviceRouter.RouteAsync(call, connection.Username ?? connection.ConnectionId, connection.CertificateThumbprint, cancellationToken).ConfigureAwait(false);
-        Func<CancellationToken, Task>? onSent = null;
-        if (_trafficAccounting != null && reply.IsSuccess && reply.Payload.Length > 0 &&
-            string.Equals(call.ServiceName, "ListedRadio", StringComparison.OrdinalIgnoreCase) && call.Method == "Read")
-        {
-            onSent = token => _trafficAccounting.AddOverlayUploadAsync(reply.Payload.Length, token);
-        }
-
-        connection.QueueServiceReply(ToMeshServiceReplyMessage(reply), cancellationToken, onSent);
+        connection.QueueServiceReply(ToMeshServiceReplyMessage(reply), cancellationToken);
     }
 
     private static ServiceReply ToServiceReply(MeshServiceReplyMessage message)

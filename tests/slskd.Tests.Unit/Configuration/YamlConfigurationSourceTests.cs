@@ -54,6 +54,23 @@ public class YamlConfigurationSourceTests
     }
 
     [Fact]
+    public void AddYamlFile_IgnoresLeftoverPlayerBlockFromRemovedPlayer()
+    {
+        var options = ReadOptions("""
+            player:
+              external_visualizer:
+                enabled: true
+                name: MilkDrop3
+                path: /usr/local/bin/milkdrop3-wine
+                arguments: ["--fullscreen"]
+            dht:
+              enabled: false
+            """);
+
+        Assert.False(options.DhtRendezvous.Enabled);
+    }
+
+    [Fact]
     public void AddYamlFile_BindsPublicDhtAliasToDhtRendezvousOptions()
     {
         var options = ReadOptions("""

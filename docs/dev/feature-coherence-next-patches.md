@@ -84,7 +84,7 @@ Coverage:
 - Library Items fallback browsing skips reparse points and validates each file
   against its configured share/download roots before checking metadata or
   registering a content ID.
-- Streaming and player tag operations start from `ContentLocator`'s rooted
+- Streaming operations start from `ContentLocator`'s rooted
   physical-file resolver. Mesh content serving uses `ShareService.ResolveFileAsync`;
   relay reads and local uploads use the same current-root share resolution.
   Mesh proof-of-possession chunk reads revalidate cached FLAC-key paths against
@@ -92,12 +92,11 @@ Coverage:
 - Incomplete downloads, completed destinations, and persisted transfer removal
   revalidate paths against their configured roots. Pod downloads validate the
   peer filename before directory creation or fetching bytes, then use
-  `SecureFileWriter`. Share backfills validate generated paths and use the
-  same safe writer; relay destinations remain rooted and size-limited.
+  `SecureFileWriter`. Relay destinations remain rooted and size-limited.
 - `ShareScanner` skips reparse points. `ShareService` revalidates cached local
   share paths at use time and requests a rescan when an indexed path has moved
   outside configured shares.
-- Remaining direct `FindFileInfo` calls in relay, backfill, and moderation are
+- Remaining direct `FindFileInfo` calls in relay and moderation are
   index/metadata checks only. The physical read is delegated to the guarded
   resolver, the destination to `DownloadService`, or no filesystem operation
   occurs.
@@ -108,7 +107,7 @@ Coverage:
 ## 5. Audit ContentSafety call sites and policy
 
 Status: Complete for standard Soulseek downloads, pod/mesh search downloads,
-HTTP collection backfills, relay imports, multi-source output, and the
+relay imports, multi-source output, and the
 VirtualSoulfind mesh-transfer receiver. Every completed output is checked after
 its write stream closes and before success is reported; alternate receivers
 keep it in a private staging path until accepted. The standard Soulseek pipeline
@@ -132,9 +131,7 @@ Policy:
 
 Shared implementation: `ContentSafety.InspectAndApplyPolicyAsync` performs the
 same enabled check, signature assessment, warning/rejection decision, and
-quarantine/removal disposition for each receiver. Collection backfills preserve
-the manifest filename when available and use `.bin` when no true extension is
-known, avoiding a false MP3 claim based only on `MediaKind`.
+quarantine/removal disposition for each receiver.
 
 Acceptance criteria:
 
@@ -146,8 +143,8 @@ Acceptance criteria:
 - `DownloadServiceTests.EnqueueAsync_ContentSafetyQuarantinesExecutableAndMismatchedFiles`
   exercises the real output factory, SQLite transfer/request records, and local
   filesystem disposition with magic-byte checking both enabled and disabled.
-- Focused regressions cover pod HTTP status and quarantine, collection backfill
-  failure counts, relay notification quarantine, multi-source sequential
+- Focused regressions cover pod HTTP status and quarantine,
+  relay notification quarantine, multi-source sequential
   failover, and the VirtualSoulfind receiver.
 - Existing limits, hash checks, SSRF controls, and path guards remain active.
 - `ContentSafetyTests.PublishStagedFile_CreatesMissingNestedDestinationDirectory`
@@ -418,7 +415,7 @@ Target modules:
   binding and HTTP middleware have unit/integration coverage. ASP.NET
   authentication and authorization remain part of `AddSlskdWebServices(...)`.
 - `AddSlskdIntegrations(...)`. Implemented for VPN, Lidarr, scripts, webhooks,
-  now-playing, listening-party, and the existing Lidarr hosted workers.
+  and the existing Lidarr hosted workers.
 - `AddSlskdTelemetry(...)`. Implemented for Prometheus, reports, and telemetry
   aggregation services.
 - `AddSlskdUserData(...)`. Implemented.

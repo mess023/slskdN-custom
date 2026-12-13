@@ -23,7 +23,6 @@ const storageKey = EXPERIENCE_PREFERENCES_STORAGE_KEY;
 
 const defaults = {
   regionalFormat: 'system',
-  playerVisible: true,
   searchAlbumCandidatesVisible: true,
   searchFlatView: true,
 };
@@ -49,9 +48,6 @@ const normalizeStoredPreferences = (stored) => {
     regionalFormat: typeof stored.regionalFormat === 'string' && REGIONAL_FORMAT_OPTIONS.some((option) => option.value === stored.regionalFormat)
       ? stored.regionalFormat
       : defaults.regionalFormat,
-    playerVisible: typeof stored.playerVisible === 'boolean'
-      ? stored.playerVisible
-      : defaults.playerVisible,
     searchAlbumCandidatesVisible: typeof stored.searchAlbumCandidatesVisible === 'boolean'
       ? stored.searchAlbumCandidatesVisible
       : defaults.searchAlbumCandidatesVisible,
@@ -69,7 +65,6 @@ const buildReport = (form) =>
     'slskdN browser experience preferences',
     `Regional format: ${form.regionalFormat}`,
     `Search: album_candidates=${form.searchAlbumCandidatesVisible} flat_view=${form.searchFlatView}`,
-    `Player: visible=${form.playerVisible}`,
   ].join('\n');
 
 const ExperienceSettings = () => {
@@ -158,7 +153,7 @@ const ExperienceSettings = () => {
           {localized('Experience Preferences')}
         </Header>
         <p>
-          {localized('These choices are stored in this browser and do not change server configuration or start new searches or downloads. Hiding the player stops current playback and clears its local queue.')}
+          {localized('These choices are stored in this browser and do not change server configuration or start new searches or downloads.')}
         </p>
       </Segment>
 
@@ -262,41 +257,11 @@ const ExperienceSettings = () => {
             </Form>
           </Card.Content>
         </Card>
-
-        <Card fluid>
-          <Card.Content>
-            <Card.Header>
-              <Icon name="play circle" />
-              {localized('Player')}
-            </Card.Header>
-            <Card.Meta>{localized('Show or hide the persistent music player across the Web UI.')}</Card.Meta>
-          </Card.Content>
-          <Card.Content>
-            <Form>
-              <Popup
-                content={localized('Hide the player across the Web UI. Current playback stops and the browser player queue is cleared; the Show player control stays available at the bottom of the page.')}
-                trigger={
-                  <Checkbox
-                    aria-label={t('Show browser player preference')}
-                    dir={directionFor('Show browser player preference')}
-                    lang={languageFor('Show browser player preference')}
-                    checked={form.playerVisible}
-                    label={localized('Show browser player')}
-                    onChange={(_, { checked }) =>
-                      update('playerVisible', Boolean(checked))
-                    }
-                    toggle
-                  />
-                }
-              />
-            </Form>
-          </Card.Content>
-        </Card>
       </Card.Group>
 
       <div className="integration-actions">
         <Popup
-          content={localized('Save these choices to this browser. This does not edit server configuration or start a search or download. Hiding the player stops current playback and clears its local queue.')}
+          content={localized('Save these choices to this browser. This does not edit server configuration or start a search or download.')}
           trigger={
             <Button
               dir={directionFor('Save Local Preferences')}

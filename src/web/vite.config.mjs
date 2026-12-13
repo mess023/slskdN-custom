@@ -96,10 +96,9 @@ export default defineConfig({
   build: {
     outDir: 'build',
     emptyOutDir: true,
-    // check-bundle-size.mjs enforces 600 KiB for normal assets and explicitly
-    // allows the larger MilkDrop preset pack because it loads on activation.
-    // Keep Vite's advisory threshold above that documented lazy-only exception.
-    chunkSizeWarningLimit: 700,
+    // Keep Vite's advisory threshold at the 600 KiB per-asset limit that
+    // check-bundle-size.mjs enforces.
+    chunkSizeWarningLimit: 600,
     // Vite 8 defaults to lightningcss for CSS minification, which rejects some
     // valid-but-unusual CSS emitted by semantic-ui-less (e.g. 0.0px dimensions).
     // Use esbuild CSS minifier instead, which is tolerant of this output.
@@ -109,8 +108,6 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
 
-          if (id.includes('butterchurn-presets')) return 'milkdrop-presets';
-          if (id.includes('butterchurn')) return 'milkdrop';
           // React 19 aliases semantic-ui-react to react-fomantic-ui (ADR-0026).
           if (id.includes('semantic-ui') || id.includes('react-fomantic-ui')) {
             return 'semantic-ui';

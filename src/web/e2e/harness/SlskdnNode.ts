@@ -14,8 +14,6 @@ export type NodeConfig = {
     noConnect?: boolean;
     radioMesh?: boolean;
     scenePodBridge?: boolean;
-    listenAlongMembers?: boolean;
-    listenAlongPeers?: string[];
     ffmpegPath?: string;
     jwtTtlMilliseconds?: number;
     remoteFileManagement?: boolean;
@@ -482,16 +480,6 @@ ${shareDirectoriesAbsolute.map((dir) => `    - ${dir}`).join('\n')}`
     const noConnect = this.config.flags?.noConnect ?? process.env.SLSKDN_TEST_NO_CONNECT === 'true';
     const radioMesh = this.config.flags?.radioMesh === true;
     const remoteFileManagement = this.config.flags?.remoteFileManagement === true;
-    const listenAlongApiKeys = [
-      ...(this.config.flags?.listenAlongMembers ? [
-        ['roomlistener', 'room-listener-fixture-key'],
-        ['roomobserver', 'room-observer-fixture-key'],
-      ] : []),
-      ...[...new Set(this.config.flags?.listenAlongPeers ?? [])].map((peerId) => [peerId, `listen-${peerId}-fixture-key`]),
-    ];
-    const listenAlongApiKeysYaml = listenAlongApiKeys.length > 0
-      ? `    api_keys:\n${listenAlongApiKeys.map(([name, key]) => `      ${name}:\n        key: ${key}\n        role: readwrite`).join('\n')}\n`
-      : '';
     const ffmpegYaml = this.config.flags?.ffmpegPath === undefined
       ? ''
       : `integration:\n  chromaprint:\n    ffmpegPath: ${JSON.stringify(this.config.flags.ffmpegPath)}\n`;
@@ -515,7 +503,7 @@ web:
   authentication:
     username: ${nodeCreds.username}
     password: ${nodeCreds.password}
-${jwtYaml}${listenAlongApiKeysYaml}  rateLimiting:
+${jwtYaml}  rateLimiting:
     enabled: false
   cors:
     enabled: true

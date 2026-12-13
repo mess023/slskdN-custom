@@ -4,7 +4,6 @@
 namespace slskd.Streaming;
 
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
@@ -23,15 +22,9 @@ public sealed class MeshStreamService : IMeshStreamService
 {
     private const int MaxConcurrentMeshStreamsPerOwner = 1;
     private const int MeshStreamChunkBytes = 2048;
-
-    // Start-to-start spacing stays below the default 500 ListedRadio calls/minute budget.
-    private const int ListedRadioReadIntervalMilliseconds = 122;
     private const long PipePauseWriterThreshold = 512 * 1024;
     private const long PipeResumeWriterThreshold = 128 * 1024;
 
-    private readonly object _radioReadsLock = new();
-    private readonly Dictionary<string, DateTimeOffset> _radioAdmissions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CancellationTokenSource> _radioReads = new(StringComparer.Ordinal);
     private readonly IMeshStreamTicketService _tickets;
     private readonly IStreamSessionLimiter _limiter;
     private readonly IMeshDirectory _meshDirectory;
@@ -58,13 +51,7 @@ public sealed class MeshStreamService : IMeshStreamService
         _trafficAccounting = trafficAccounting;
     }
 
-    public Task<MeshStreamLease?> OpenAsync(string ticket, CancellationToken cancellationToken)
-        => OpenCoreAsync(ticket, 0, null, cancellationToken);
-
-    public Task<MeshStreamLease?> OpenRangeAsync(string ticket, long offset, long endExclusive, CancellationToken cancellationToken)
-        => OpenCoreAsync(ticket, offset, endExclusive, cancellationToken);
-
-    private async Task<MeshStreamLease?> OpenCoreAsync(string ticket, long offset, long? endExclusive, CancellationToken cancellationToken)
+    public async Task<MeshStreamLease?> OpenAsync(string ticket, CancellationToken cancellationToken)
     {
         var claims = _tickets.Validate(ticket);
         if (claims == null)
@@ -72,32 +59,7 @@ public sealed class MeshStreamService : IMeshStreamService
             return null;
         }
 
-        if (offset < 0 || (endExclusive.HasValue && (claims.Radio == null || !claims.ExpectedSize.HasValue || endExclusive > claims.ExpectedSize || endExclusive <= offset)))
-        {
-            throw new ArgumentException("Invalid radio range.");
-        }
-
-        if (endExclusive.HasValue)
-        {
-            claims = claims with { ExpectedSize = endExclusive.Value };
-        }
-
-        var admitted = false;
-        if (claims.Radio != null)
-        {
-            lock (_radioReadsLock)
-            {
-                var now = DateTimeOffset.UtcNow;
-                foreach (var expired in _radioAdmissions.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
-                {
-                    _radioAdmissions.Remove(expired);
-                }
-
-                admitted = _radioAdmissions.ContainsKey(ticket);
-            }
-        }
-
-        if (_fairnessGuard != null && !admitted)
+        if (_fairnessGuard != null)
         {
             var fairness = await _fairnessGuard.EvaluateAsync(cancellationToken).ConfigureAwait(false);
             if (!fairness.Allowed)
@@ -106,41 +68,8 @@ public sealed class MeshStreamService : IMeshStreamService
             }
         }
 
-        if (claims.Radio != null && endExclusive.HasValue)
-        {
-            lock (_radioReadsLock)
-            {
-                if (_radioReads.TryGetValue(ticket, out var previous))
-                {
-                    previous.Cancel();
-                }
-            }
-        }
-
-        var hostLimiterKey = claims.Radio == null ? null : $"mesh-radio-host:{claims.PeerId!.ToUpperInvariant()}";
-        var attempts = claims.Radio == null ? 1 : 41;
-        var acquired = false;
-        for (var attempt = 0; attempt < attempts; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (_limiter.TryAcquire(claims.OwnerKey, MaxConcurrentMeshStreamsPerOwner))
-            {
-                if (hostLimiterKey == null || _limiter.TryAcquire(hostLimiterKey, 1))
-                {
-                    acquired = true;
-                    break;
-                }
-
-                _limiter.Release(claims.OwnerKey);
-            }
-
-            if (attempt + 1 < attempts)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        if (!acquired)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_limiter.TryAcquire(claims.OwnerKey, MaxConcurrentMeshStreamsPerOwner))
         {
             throw new MeshStreamLimitException("Too many concurrent mesh preview streams.");
         }
@@ -149,65 +78,24 @@ public sealed class MeshStreamService : IMeshStreamService
             pauseWriterThreshold: PipePauseWriterThreshold,
             resumeWriterThreshold: PipeResumeWriterThreshold));
 #pragma warning disable CA2000 // Ownership is transferred to ReleaseOnDisposeStream, which disposes it when the HTTP response stream is disposed.
-        var replacementSource = claims.Radio == null ? null : new CancellationTokenSource();
-        var cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, replacementSource?.Token ?? CancellationToken.None);
+        var cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 #pragma warning restore CA2000
 
-        if (claims.Radio != null)
-        {
-            lock (_radioReadsLock)
-            {
-                _radioReads[ticket] = replacementSource!;
-                _radioAdmissions[ticket] = claims.ExpiresAtUtc;
-            }
-        }
-
-        var ready = claims.Radio == null ? null : new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = ProduceAsync(claims, pipe.Writer, cancellationTokenSource.Token, offset, ready);
+        _ = ProduceAsync(claims, pipe.Writer, cancellationTokenSource.Token);
 
         var stream = new ReleaseOnDisposeStream(
             pipe.Reader.AsStream(),
             () =>
             {
-                lock (_radioReadsLock)
-                {
-                    if (_radioReads.TryGetValue(ticket, out var current) && ReferenceEquals(current, replacementSource))
-                    {
-                        _radioReads.Remove(ticket);
-                    }
-
-                    cancellationTokenSource.Cancel();
-                    cancellationTokenSource.Dispose();
-                    replacementSource?.Dispose();
-                }
-
+                cancellationTokenSource.Cancel();
+                cancellationTokenSource.Dispose();
                 _limiter.Release(claims.OwnerKey);
-                if (hostLimiterKey != null)
-                {
-                    _limiter.Release(hostLimiterKey);
-                }
             });
 
-        if (ready != null)
-        {
-            try
-            {
-                await ready.Task.ConfigureAwait(false);
-            }
-            catch
-            {
-                await stream.DisposeAsync().ConfigureAwait(false);
-                throw;
-            }
-        }
-
-        return new MeshStreamLease(stream, claims.ContentType, claims.OwnerKey)
-        {
-            Superseded = replacementSource?.Token ?? CancellationToken.None,
-        };
+        return new MeshStreamLease(stream, claims.ContentType, claims.OwnerKey);
     }
 
-    private async Task ProduceAsync(MeshStreamTicket claims, PipeWriter writer, CancellationToken cancellationToken, long offset, TaskCompletionSource<bool>? ready)
+    private async Task ProduceAsync(MeshStreamTicket claims, PipeWriter writer, CancellationToken cancellationToken)
     {
         Exception? failure = null;
         try
@@ -225,7 +113,7 @@ public sealed class MeshStreamService : IMeshStreamService
                 return;
             }
 
-            await FetchAndCopyAsync(claims, peerId, output, cancellationToken, startOffset: offset, ready: ready).ConfigureAwait(false);
+            await FetchAndCopyAsync(claims, peerId, output, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
         {
@@ -250,11 +138,6 @@ public sealed class MeshStreamService : IMeshStreamService
         }
         finally
         {
-            if (ready != null && !ready.Task.IsCompleted)
-            {
-                ready.TrySetException(failure ?? new MeshStreamException("Radio returned no audio data."));
-            }
-
             await writer.CompleteAsync(failure).ConfigureAwait(false);
         }
     }
@@ -288,15 +171,11 @@ public sealed class MeshStreamService : IMeshStreamService
         string peerId,
         Stream output,
         CancellationToken cancellationToken,
-        IncrementalHash? hash = null,
-        long startOffset = 0,
-        TaskCompletionSource<bool>? ready = null)
+        IncrementalHash? hash = null)
     {
         var expectedSize = claims.ExpectedSize;
-        long offset = startOffset;
-        var chunkBytes = claims.Radio == null ? MeshStreamChunkBytes : slskd.Mesh.ServiceFabric.Services.ListedRadioMeshService.MaxChunkBytes;
-        var radioReadIntervalTicks = (long)(TimeSpan.FromMilliseconds(ListedRadioReadIntervalMilliseconds).TotalSeconds * Stopwatch.Frequency);
-        var nextRadioReadAt = 0L;
+        long offset = 0;
+        var chunkBytes = MeshStreamChunkBytes;
         var buffer = new byte[chunkBytes];
         while (!expectedSize.HasValue || offset < expectedSize.Value)
         {
@@ -308,21 +187,7 @@ public sealed class MeshStreamService : IMeshStreamService
                 break;
             }
 
-            long radioReadStartedAt = 0;
-            if (claims.Radio != null)
-            {
-                var delayTicks = nextRadioReadAt - Stopwatch.GetTimestamp();
-                if (delayTicks > 0)
-                {
-                    await Task.Delay(TimeSpan.FromSeconds((double)delayTicks / Stopwatch.Frequency), cancellationToken).ConfigureAwait(false);
-                }
-
-                radioReadStartedAt = Stopwatch.GetTimestamp();
-            }
-
-            var result = claims.Radio != null
-                ? await _contentFetcher.FetchRadioAsync(peerId, claims.ContentId, claims.Radio, offset, length, cancellationToken).ConfigureAwait(false)
-                : await _contentFetcher.FetchAsync(
+            var result = await _contentFetcher.FetchAsync(
                 peerId,
                 claims.ContentId,
                 expectedSize: expectedSize.HasValue ? length : null,
@@ -330,11 +195,6 @@ public sealed class MeshStreamService : IMeshStreamService
                 offset: offset,
                 length: length,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
-
-            if (claims.Radio != null)
-            {
-                nextRadioReadAt = radioReadStartedAt + radioReadIntervalTicks;
-            }
 
             if (result.Error != null || result.Data == null || !result.SizeValid)
             {
@@ -348,7 +208,6 @@ public sealed class MeshStreamService : IMeshStreamService
                 {
                     hash?.AppendData(buffer, 0, read);
                     await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    ready?.TrySetResult(true);
                 }
             }
 

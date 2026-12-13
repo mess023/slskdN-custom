@@ -16,12 +16,12 @@ describe('experiencePreferences', () => {
     localStorage.setItem(
       EXPERIENCE_PREFERENCES_STORAGE_KEY,
       JSON.stringify({
-        playerVisible: false,
+        searchFlatView: false,
         searchAlbumCandidatesVisible: 'false',
       }),
     );
 
-    expect(readExperiencePreference('playerVisible', true)).toBe(false);
+    expect(readExperiencePreference('searchFlatView', true)).toBe(false);
     expect(readExperiencePreference('searchAlbumCandidatesVisible', true)).toBe(
       true,
     );
@@ -46,10 +46,10 @@ describe('experiencePreferences', () => {
       JSON.stringify({ searchAlbumCandidatesVisible: false }),
     );
 
-    expect(setExperiencePreference('playerVisible', false)).toBe(true);
+    expect(setExperiencePreference('searchFlatView', false)).toBe(true);
     expect(JSON.parse(localStorage.getItem(EXPERIENCE_PREFERENCES_STORAGE_KEY))).toEqual({
-      playerVisible: false,
       searchAlbumCandidatesVisible: false,
+      searchFlatView: false,
     });
   });
 });

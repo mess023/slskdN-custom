@@ -1,6 +1,6 @@
 # ADR-0025: Authenticated Cross-Node Listen Along State
 
-**Status**: Accepted
+**Status**: Superseded - listen-along was removed in December 2026
 **Date**: 2026-09-28
 
 ## Context

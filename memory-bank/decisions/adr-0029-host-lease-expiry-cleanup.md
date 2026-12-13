@@ -1,6 +1,6 @@
 # ADR-0029: Host Lease Expiry Cleanup
 
-**Status**: Accepted
+**Status**: Superseded - the listening party was removed in December 2026
 **Date**: 2026-10-04
 
 ## Context

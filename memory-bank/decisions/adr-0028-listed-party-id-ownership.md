@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — 2026-10-04
+Superseded — listed radio and the listening party were removed in December 2026 (accepted 2026-10-04)
 
 ## Context
 

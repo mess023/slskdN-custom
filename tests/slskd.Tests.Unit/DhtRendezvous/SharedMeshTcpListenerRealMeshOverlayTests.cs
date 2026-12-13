@@ -24,8 +24,6 @@ using slskd.SoulseekRuntime;
 using Xunit;
 using Moq;
 using System.Text.Json;
-using slskd.ListeningParty;
-using slskd.Streaming;
 using slskd.Mesh.ServiceFabric;
 using slskd.Mesh.ServiceFabric.Services;
 using slskd.Mesh.Overlay;
@@ -304,25 +302,21 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
     }
 
     [Fact]
-    public async Task ListedRadio_RealTlsHostAndClient_ReadBytesAndEnforceRevocation()
+    public async Task ServiceCalls_RealTlsHostAndClient_RoundTripBothDirectionsAndDropRetiredListedRadio()
     {
-        var file = Path.Combine(_serverAppDirectory, "radio.wav");
-        var bytes = Enumerable.Range(0, ListedRadioMeshService.MaxChunkBytes + 15).Select(index => (byte)(index % 251)).ToArray();
-        await File.WriteAllBytesAsync(file, bytes);
-        var state = new ListeningPartyEvent { PartyId = "party", ContentId = "track", Listed = true, AllowMeshStreaming = true };
-        var parties = new Mock<IListeningPartyService>();
-        parties.Setup(service => service.GetStateByPartyIdAsync("party", It.IsAny<CancellationToken>())).ReturnsAsync(() => state);
-        var tickets = new StreamTicketService();
-        var capability = tickets.Create("track", "listening-party:party", TimeSpan.FromMinutes(2));
-        var locator = new Mock<IContentLocator>();
-        locator.Setup(service => service.Resolve("track", It.IsAny<CancellationToken>())).Returns(new ResolvedContent(file, bytes.Length, "audio/wav"));
+        var bytes = Enumerable.Range(0, 4096).Select(index => (byte)(index % 251)).ToArray();
         var hostOptions = new StaticOptionsMonitor(new slskd.Options
         {
-            Feature = new slskd.Options.FeatureOptions { Mesh = true, Streaming = true },
-            Soulseek = new slskd.Options.SoulseekOptions { Username = "radio-host" },
+            Feature = new slskd.Options.FeatureOptions { Mesh = true },
+            Soulseek = new slskd.Options.SoulseekOptions { Username = "mesh-host" },
         });
         var serviceRouter = new MeshServiceRouter(NullLogger<MeshServiceRouter>.Instance, Microsoft.Extensions.Options.Options.Create(new MeshServiceFabricOptions()));
-        serviceRouter.RegisterService(new ListedRadioMeshService(parties.Object, tickets, locator.Object, hostOptions, NullLogger<ListedRadioMeshService>.Instance));
+        var echoService = new Mock<IMeshService>();
+        echoService.SetupGet(service => service.ServiceName).Returns("echo");
+        echoService.Setup(service => service.HandleCallAsync(It.IsAny<ServiceCall>(), It.IsAny<MeshServiceContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ServiceCall call, MeshServiceContext context, CancellationToken cancellation) =>
+                new ServiceReply { CorrelationId = call.CorrelationId, StatusCode = ServiceStatusCodes.OK, Payload = call.Payload });
+        serviceRouter.RegisterService(echoService.Object);
         var dhtOptions = new DhtRendezvousOptions { Enabled = true };
         var hostAccounting = new Mock<slskd.Transfers.MultiSource.Metrics.ITrafficAccountingService>();
         var clientAccounting = new Mock<slskd.Transfers.MultiSource.Metrics.ITrafficAccountingService>();
@@ -349,7 +343,7 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
         {
             var connector = new MeshOverlayConnector(
                 NullLogger<MeshOverlayConnector>.Instance,
-                new StaticOptionsMonitor(new slskd.Options { Soulseek = new slskd.Options.SoulseekOptions { Username = "radio-listener" } }),
+                new StaticOptionsMonitor(new slskd.Options { Soulseek = new slskd.Options.SoulseekOptions { Username = "mesh-client" } }),
                 new CertificateManager(NullLogger<CertificateManager>.Instance, _clientAppDirectory),
                 new CertificatePinStore(NullLogger<CertificatePinStore>.Instance, _clientAppDirectory),
                 new OverlayRateLimiter(), new OverlayBlocklist(NullLogger<OverlayBlocklist>.Instance),
@@ -357,37 +351,29 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
             var connection = await connector.ConnectToEndpointAsync(await WaitForBoundEndPointAsync(listener), timeout.Token);
             Assert.NotNull(connection);
             var client = new MeshServiceClient(NullLogger<MeshServiceClient>.Instance, Mock.Of<IMeshServiceDirectory>(), Mock.Of<IControlSigner>(), registry, requests);
-            ServiceCall Read(long offset, int length) => new()
+            ServiceCall Echo(byte[] payload) => new()
             {
-                ServiceName = "ListedRadio",
-                Method = "Read",
+                ServiceName = "echo",
+                Method = "Echo",
                 CorrelationId = Guid.NewGuid().ToString("N"),
-                Payload = JsonSerializer.SerializeToUtf8Bytes(new ListedRadioRequest("party", "track", capability, offset, length), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                Payload = payload,
             };
 
-            var first = await client.CallAsync("radio-host", Read(0, ListedRadioMeshService.MaxChunkBytes), timeout.Token);
+            var first = await client.CallAsync("mesh-host", Echo(bytes), timeout.Token);
             Assert.Equal(ServiceStatusCodes.OK, first.StatusCode);
-            Assert.Equal(bytes[..ListedRadioMeshService.MaxChunkBytes], first.Payload);
-            var tail = await client.CallAsync("radio-host", Read(ListedRadioMeshService.MaxChunkBytes, 15), timeout.Token);
-            Assert.Equal(ServiceStatusCodes.OK, tail.StatusCode);
-            Assert.Equal(bytes[ListedRadioMeshService.MaxChunkBytes..], tail.Payload);
-            var metadata = await client.CallAsync("radio-host", Read(0, 15) with { Method = "Metadata" }, timeout.Token);
-            Assert.Equal(ServiceStatusCodes.OK, metadata.StatusCode);
-            var expiredCapability = tickets.Create("track", "listening-party:party", TimeSpan.FromSeconds(-1));
-            var expired = await client.CallAsync("radio-host", Read(0, 15) with
-            {
-                Payload = JsonSerializer.SerializeToUtf8Bytes(new ListedRadioRequest("party", "track", expiredCapability, 0, 15), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-            }, timeout.Token);
-            Assert.Equal(403, expired.StatusCode);
-            hostAccounting.Verify(service => service.AddOverlayUploadAsync(ListedRadioMeshService.MaxChunkBytes, It.IsAny<CancellationToken>()), Times.Once);
-            hostAccounting.Verify(service => service.AddOverlayUploadAsync(15, It.IsAny<CancellationToken>()), Times.Once);
-            hostAccounting.VerifyNoOtherCalls();
+            Assert.Equal(bytes, first.Payload);
+
+            // The listed-radio service was removed; a call from an older peer is
+            // answered as an unknown service and the link stays usable.
+            var retired = await client.CallAsync("mesh-host", Echo(bytes[..15]) with { ServiceName = "ListedRadio", Method = "Read" }, timeout.Token);
+            Assert.Equal(ServiceStatusCodes.ServiceNotFound, retired.StatusCode);
+            Assert.Empty(retired.Payload);
 
             // Twenty ordinary sequential calls must survive on the same link;
             // pending-call capacity alone does not pace received frame bursts.
             for (var index = 0; index < 20; index++)
             {
-                var burstReply = await client.CallAsync("radio-host", Read(0, 15) with { Method = "Metadata" }, timeout.Token);
+                var burstReply = await client.CallAsync("mesh-host", Echo(bytes[..15]), timeout.Token);
                 Assert.Equal(ServiceStatusCodes.OK, burstReply.StatusCode);
             }
 
@@ -395,10 +381,10 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
             var inbound = Assert.Single(serverRegistry.GetAllConnections());
             Assert.False(inbound.IsOutbound);
             var reverseClient = new MeshServiceClient(NullLogger<MeshServiceClient>.Instance, Mock.Of<IMeshServiceDirectory>(), Mock.Of<IControlSigner>(), serverRegistry, serverRequests);
-            var reverseReply = await reverseClient.CallAsync("RADIO-LISTENER", Read(0, 15), timeout.Token);
+            var reverseReply = await reverseClient.CallAsync("MESH-CLIENT", Echo(bytes[..15]), timeout.Token);
             Assert.Equal(ServiceStatusCodes.OK, reverseReply.StatusCode);
             Assert.Equal(bytes[..15], reverseReply.Payload);
-            var barrier = await reverseClient.CallAsync("radio-listener", Read(0, 15) with { Method = "Metadata" }, timeout.Token);
+            var barrier = await reverseClient.CallAsync("mesh-client", Echo(bytes[..15]), timeout.Token);
             Assert.Equal(ServiceStatusCodes.OK, barrier.StatusCode);
             Assert.Single(serverRegistry.GetAllConnections());
             Assert.Single(registry.GetAllConnections());
@@ -412,14 +398,12 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
             await dht.FindNodeAsync(remoteNodeId, timeout.Token);
             var discovered = Assert.Single(hostRouting.GetAllNodes());
             Assert.Equal(remoteNodeId, discovered.NodeId);
-            Assert.Equal("radio-listener", discovered.Address);
+            Assert.Equal("mesh-client", discovered.Address);
             Assert.Single(serverRegistry.GetAllConnections());
-            clientAccounting.Verify(service => service.AddOverlayUploadAsync(15, It.IsAny<CancellationToken>()), Times.Once);
-            clientAccounting.VerifyNoOtherCalls();
 
             for (var index = 0; index < 20; index++)
             {
-                var burstReply = await reverseClient.CallAsync("radio-listener", Read(0, 15) with { Method = "Metadata" }, timeout.Token);
+                var burstReply = await reverseClient.CallAsync("mesh-client", Echo(bytes[..15]), timeout.Token);
                 Assert.Equal(ServiceStatusCodes.OK, burstReply.StatusCode);
             }
 
@@ -437,13 +421,13 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
                 });
             serviceRouter.RegisterService(heldService.Object);
             var pendingCalls = Enumerable.Range(0, 10).Select(index => reverseClient.CallAsync(
-                index % 2 == 0 ? "radio-listener" : "RADIO-LISTENER",
+                index % 2 == 0 ? "mesh-client" : "MESH-CLIENT",
                 new ServiceCall { ServiceName = "held-calls", Method = "Wait", CorrelationId = Guid.NewGuid().ToString("N") }, timeout.Token)).ToArray();
             try
             {
                 Assert.Equal(10, reverseClient.GetMetrics().TotalPendingCalls);
                 Assert.Equal(1, reverseClient.GetMetrics().PeersWithPendingCalls);
-                var limited = await reverseClient.CallAsync("Radio-Listener",
+                var limited = await reverseClient.CallAsync("Mesh-Client",
                     new ServiceCall { ServiceName = "held-calls", Method = "Wait", CorrelationId = Guid.NewGuid().ToString("N") }, timeout.Token);
                 Assert.Equal(ServiceStatusCodes.RateLimited, limited.StatusCode);
             }
@@ -456,13 +440,8 @@ public sealed class SharedMeshTcpListenerRealMeshOverlayTests : IDisposable
             Assert.All(pendingCalls, pending => Assert.Equal(ServiceStatusCodes.OK, pending.Result.StatusCode));
             Assert.Equal(0, reverseClient.GetMetrics().TotalPendingCalls);
             Assert.Equal(0, reverseClient.GetMetrics().PeersWithPendingCalls);
-            await Task.Delay(TimeSpan.FromMilliseconds(1100), timeout.Token);
-
-            state = state with { AllowMeshStreaming = false };
-            var revoked = await client.CallAsync("radio-host", Read(0, 15), timeout.Token);
-            Assert.Equal(404, revoked.StatusCode);
-            Assert.Empty(revoked.Payload);
             hostAccounting.VerifyNoOtherCalls();
+            clientAccounting.VerifyNoOtherCalls();
             await connection.DisconnectAsync("Test completed", timeout.Token);
         }
         finally

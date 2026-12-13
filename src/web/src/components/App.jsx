@@ -23,8 +23,6 @@ import NetworkEndpointNotice, {
   hasDismissedVpnPortNotice,
   storeDismissedVpnPortNotice,
 } from './NetworkEndpointNotice';
-import PlayerBar from './Player/PlayerBar';
-import { PlayerProvider } from './Player/PlayerContext';
 import PrimaryNavigation from './PrimaryNavigation';
 import ErrorSegment from './Shared/ErrorSegment';
 import Footer from './Shared/Footer';
@@ -605,125 +603,122 @@ class App extends Component {
             <LocalizedText source={"Lost connection to slskdN."} />{" "}{retriesExhausted ? <LocalizedText source={"Refresh to reconnect."} /> : <LocalizedText source={"Retrying..."} />}
           </Segment>
         )}
-        <PlayerProvider>
-          <Sidebar.Pushable
-            as={Segment}
-            className="app"
+        <Sidebar.Pushable
+          as={Segment}
+          className="app"
+        >
+          <Sidebar
+            animation="overlay"
+            as={Menu}
+            className="navigation"
+            direction="top"
+            horizontal="true"
+            icon="labeled"
+            inverted
+            visible
+            width="thin"
           >
-            <Sidebar
-              animation="overlay"
-              as={Menu}
-              className="navigation"
-              direction="top"
-              horizontal="true"
-              icon="labeled"
-              inverted
-              visible
-              width="thin"
+            <PrimaryNavigation
+              isAgent={isAgent}
+              navActivity={navActivity}
+              version={version}
+            />
+          <Menu
+            className="right"
+            inverted
+          >
+            <ConnectionStatusMenuItem
+              connectionWatchdog={connectionWatchdog}
+              controller={controller}
+              mode={mode}
+              pendingReconnect={pendingReconnect}
+              server={server}
+              user={user}
+            />
+            <ThemeMenu
+              closeThemeMenu={this.closeThemeMenu}
+              onSetPalette={this.setPalette}
+              onSetTheme={this.setTheme}
+              openThemeMenu={this.openThemeMenu}
+              open={themeMenuOpen}
+              palette={palette}
+              semanticTheme={semanticTheme}
+              theme={theme}
+            />
+            {(pendingReconnect || pendingRestart || pendingShareRescan) && (
+              <Popup
+                content={interfaceText("Open System Info to review pending actions.")}
+                trigger={(
+                  <NavLink to="/system/info">
+                    <Menu.Item
+                      aria-label={interfaceText("Open System Info to review pending actions.")}
+                      data-testid="nav-pending-action"
+                      position="right"
+                      title={interfaceText("Open System Info to review pending actions.")}
+                     {...interfaceTextProps("Open System Info to review pending actions.")}>
+                      <Icon.Group className="menu-icon-group">
+                        <Icon
+                          color="yellow"
+                          name="exclamation circle"
+                        />
+                      </Icon.Group>
+                      <LocalizedText source={"Pending Action"} /></Menu.Item>
+                  </NavLink>
+                )}
+               {...interfaceTextProps("Open System Info to review pending actions.")}/>
+            )}
+            <ApplicationActions
+              current={current}
+              isLoggedIn={session.isLoggedIn()}
+              isUpdateAvailable={isUpdateAvailable}
+              latest={latest}
+              onLogout={this.logout}
             >
-              <PrimaryNavigation
-                isAgent={isAgent}
-                navActivity={navActivity}
-                version={version}
+              <NavLink to="/system">
+                <Menu.Item data-testid="nav-system">
+                  <Icon name="cogs" />
+                  <LocalizedText source={"System"} /></Menu.Item>
+              </NavLink>
+            </ApplicationActions>
+          </Menu>
+          </Sidebar>
+          <Sidebar.Pusher className="app-content">
+            {showVpnPortNotice && (
+              <NetworkEndpointNotice
+                onDismiss={() =>
+                  this.dismissVpnPortNotice(vpnPortSignature, vpnPortForwards)
+                }
+                options={applicationOptions}
+                portForwards={vpnPortForwards}
               />
-            <Menu
-              className="right"
-              inverted
+            )}
+            <AppContext.Provider
+              // Note: Context value object recreated on each render (class component limitation)
+              // Deferred: Optimize with useMemo when converting to functional component
+              // See memory-bank/triage-todo-fixme.md (defer section) for details
+              // eslint-disable-next-line react/jsx-no-constructed-context-values
+              value={{ options: applicationOptions, state: applicationState }}
             >
-              <ConnectionStatusMenuItem
-                connectionWatchdog={connectionWatchdog}
-                controller={controller}
-                mode={mode}
-                pendingReconnect={pendingReconnect}
-                server={server}
-                user={user}
-              />
-              <ThemeMenu
-                closeThemeMenu={this.closeThemeMenu}
-                onSetPalette={this.setPalette}
-                onSetTheme={this.setTheme}
-                openThemeMenu={this.openThemeMenu}
-                open={themeMenuOpen}
-                palette={palette}
-                semanticTheme={semanticTheme}
-                theme={theme}
-              />
-              {(pendingReconnect || pendingRestart || pendingShareRescan) && (
-                <Popup
-                  content={interfaceText("Open System Info to review pending actions.")}
-                  trigger={(
-                    <NavLink to="/system/info">
-                      <Menu.Item
-                        aria-label={interfaceText("Open System Info to review pending actions.")}
-                        data-testid="nav-pending-action"
-                        position="right"
-                        title={interfaceText("Open System Info to review pending actions.")}
-                       {...interfaceTextProps("Open System Info to review pending actions.")}>
-                        <Icon.Group className="menu-icon-group">
-                          <Icon
-                            color="yellow"
-                            name="exclamation circle"
-                          />
-                        </Icon.Group>
-                        <LocalizedText source={"Pending Action"} /></Menu.Item>
-                    </NavLink>
-                  )}
-                 {...interfaceTextProps("Open System Info to review pending actions.")}/>
-              )}
-              <ApplicationActions
-                current={current}
-                isLoggedIn={session.isLoggedIn()}
-                isUpdateAvailable={isUpdateAvailable}
-                latest={latest}
-                onLogout={this.logout}
+              <Suspense
+                fallback={
+                  <Segment
+                    basic
+                    className="view"
+                  >
+                    <Loader active />
+                  </Segment>
+                }
               >
-                <NavLink to="/system">
-                  <Menu.Item data-testid="nav-system">
-                    <Icon name="cogs" />
-                    <LocalizedText source={"System"} /></Menu.Item>
-                </NavLink>
-              </ApplicationActions>
-            </Menu>
-            </Sidebar>
-            <Sidebar.Pusher className="app-content">
-              {showVpnPortNotice && (
-                <NetworkEndpointNotice
-                  onDismiss={() =>
-                    this.dismissVpnPortNotice(vpnPortSignature, vpnPortForwards)
-                  }
-                  options={applicationOptions}
-                  portForwards={vpnPortForwards}
+                <AppRoutes
+                  applicationOptions={applicationOptions}
+                  applicationState={applicationState}
+                  isAgent={isAgent}
+                  theme={semanticTheme}
                 />
-              )}
-              <AppContext.Provider
-                // Note: Context value object recreated on each render (class component limitation)
-                // Deferred: Optimize with useMemo when converting to functional component
-                // See memory-bank/triage-todo-fixme.md (defer section) for details
-                // eslint-disable-next-line react/jsx-no-constructed-context-values
-                value={{ options: applicationOptions, state: applicationState }}
-              >
-                <Suspense
-                  fallback={
-                    <Segment
-                      basic
-                      className="view"
-                    >
-                      <Loader active />
-                    </Segment>
-                  }
-                >
-                  <AppRoutes
-                    applicationOptions={applicationOptions}
-                    applicationState={applicationState}
-                    isAgent={isAgent}
-                    theme={semanticTheme}
-                  />
-                </Suspense>
-              </AppContext.Provider>
-            </Sidebar.Pusher>
-          </Sidebar.Pushable>
-          <PlayerBar />
-        </PlayerProvider>
+              </Suspense>
+            </AppContext.Provider>
+          </Sidebar.Pusher>
+        </Sidebar.Pushable>
         <ToastContainer
           autoClose={5_000}
           closeOnClick

@@ -13,6 +13,7 @@ using Asp.Versioning;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using slskd;
@@ -45,6 +46,7 @@ public class SearchActionsController : ControllerBase
     private readonly IContentLocator _contentLocator;
     private readonly IMeshContentFetcher _meshContentFetcher;
     private readonly IMeshStreamTicketService _meshStreamTickets;
+    private readonly IStreamTicketService _streamTickets;
     private readonly IMeshDirectory _meshDirectory;
     private readonly IOptionsMonitor<slskd.Options> _optionsMonitor;
     private readonly ILogger<SearchActionsController> _logger;
@@ -55,6 +57,7 @@ public class SearchActionsController : ControllerBase
         IContentLocator contentLocator,
         IMeshContentFetcher meshContentFetcher,
         IMeshStreamTicketService meshStreamTickets,
+        IStreamTicketService streamTickets,
         IMeshDirectory meshDirectory,
         IOptionsMonitor<slskd.Options> optionsMonitor,
         ILogger<SearchActionsController> logger)
@@ -64,6 +67,7 @@ public class SearchActionsController : ControllerBase
         _contentLocator = contentLocator ?? throw new ArgumentNullException(nameof(contentLocator));
         _meshContentFetcher = meshContentFetcher ?? throw new ArgumentNullException(nameof(meshContentFetcher));
         _meshStreamTickets = meshStreamTickets ?? throw new ArgumentNullException(nameof(meshStreamTickets));
+        _streamTickets = streamTickets ?? throw new ArgumentNullException(nameof(streamTickets));
         _meshDirectory = meshDirectory ?? throw new ArgumentNullException(nameof(meshDirectory));
         _optionsMonitor = optionsMonitor ?? throw new ArgumentNullException(nameof(optionsMonitor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -76,6 +80,7 @@ public class SearchActionsController : ControllerBase
     /// <param name="itemId">The item ID (response index or file identifier).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="destination">Optional configured completed-file destination.</param>
+    /// <param name="key">Optional stable file key; when present, it identifies the file and <paramref name="itemId"/> is ignored.</param>
     /// <returns>Download result.</returns>
     [HttpPost("{searchId}/items/{itemId}/download")]
     [Authorize(Policy = AuthPolicy.Any, Roles = AuthRole.ReadWriteOrAdministrator)]
@@ -89,7 +94,8 @@ public class SearchActionsController : ControllerBase
         [FromRoute] Guid searchId,
         [FromRoute] string itemId,
         CancellationToken cancellationToken,
-        [FromQuery] string? destination = null)
+        [FromQuery] string? destination = null,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] SearchItemKey? key = null)
     {
         _logger.LogDebug("[SearchActions] Download request: searchId={SearchId}, itemId={ItemId}", searchId, itemId);
 
@@ -116,58 +122,22 @@ public class SearchActionsController : ControllerBase
             });
         }
 
-        // Parse itemId (format: "responseIndex:fileIndex" or just response index)
-        if (!TryParseItemId(itemId, out var responseIndex, out var fileIndex))
+        var problem = TryResolveItem(search, itemId, key, out var response, out var file);
+        if (problem != null)
         {
-            return BadRequest(new ProblemDetails
-            {
-                Type = "invalid_item_id",
-                Title = "Invalid item ID",
-                Detail = "Item ID must be in format 'responseIndex:fileIndex' or 'responseIndex'"
-            });
+            return problem;
         }
 
-        if (responseIndex < 0 || responseIndex >= search.Responses.Count())
-        {
-            return NotFound(new ProblemDetails
-            {
-                Type = "item_not_found",
-                Title = "Item not found",
-                Detail = "Search result item not found"
-            });
-        }
-
-        var response = search.Responses.ElementAt(responseIndex);
-        var itemParts = itemId.Split(':', StringSplitOptions.TrimEntries);
-        var explicitFileIndex = itemParts.Length == 2;
-        var file = fileIndex >= 0 && fileIndex < response.Files.Count
-            ? response.Files.ElementAt(fileIndex)
-            : explicitFileIndex ? null : response.Files.FirstOrDefault();
-
-        if (file == null)
-        {
-            return NotFound(new ProblemDetails
-            {
-                Type = "file_not_found",
-                Title = "File not found",
-                Detail = "Search result file not found"
-            });
-        }
-
-        var policyFilename = response.SceneContentRef?.Filename ?? file.Filename;
         var policyExclusion = DownloadFilter.GetMatchingExclusion(
             file.Filename,
-            _optionsMonitor.CurrentValue.Filters.Download.Exclude)
-            ?? DownloadFilter.GetMatchingExclusion(
-                policyFilename,
-                _optionsMonitor.CurrentValue.Filters.Download.Exclude);
+            _optionsMonitor.CurrentValue.Filters.Download.Exclude);
         if (policyExclusion is not null)
         {
             _logger.LogInformation(
                 "[SearchActions] Blocked download of {Filename} by global exclusion {Exclusion}",
-                LoggingSanitizer.SanitizeFilePath(policyFilename),
+                LoggingSanitizer.SanitizeFilePath(file.Filename),
                 LoggingSanitizer.SanitizeExternalIdentifier(policyExclusion));
-            return DownloadBlocked(policyFilename, policyExclusion);
+            return DownloadBlocked(file.Filename, policyExclusion);
         }
 
         // Route based on primary source
@@ -176,16 +146,30 @@ public class SearchActionsController : ControllerBase
         if (primarySource == "pod" && response.PodContentRef != null)
         {
             // Pod download - use ContentId-based download
-            var contentId = !string.IsNullOrWhiteSpace(file.ContentId)
-                ? file.ContentId
-                : response.PodContentRef.ContentId;
+            var contentId = PodContentIdFor(response, file);
+            if (contentId == null)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Type = "pod_content_id_missing",
+                    Title = "Pod content ID missing",
+                    Detail = "This pod file has no content ID of its own.",
+                });
+            }
 
             return await HandlePodDownloadAsync(contentId, file, response.Username, normalizedDestination, cancellationToken);
         }
         else if (primarySource == "scene" && response.SceneContentRef != null)
         {
-            // Scene download - use existing Soulseek download pipeline
-            return await HandleSceneDownloadAsync(response.SceneContentRef, file, normalizedDestination, cancellationToken, search.Id, search.SearchText);
+            // Scene download - use existing Soulseek download pipeline.
+            // The response's SceneContentRef points at its first file, so target the resolved file instead.
+            var sceneRef = new SceneContentRef
+            {
+                Username = response.SceneContentRef.Username,
+                Filename = file.Filename,
+                Size = file.Size,
+            };
+            return await HandleSceneDownloadAsync(sceneRef, file, normalizedDestination, cancellationToken, search.Id, search.SearchText);
         }
         else if (primarySource == "mesh")
         {
@@ -219,6 +203,7 @@ public class SearchActionsController : ControllerBase
     /// <param name="searchId">The search ID.</param>
     /// <param name="itemId">The item ID.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="key">Optional stable file key; when present, it identifies the file and <paramref name="itemId"/> is ignored.</param>
     /// <returns>Stream URL or error.</returns>
     [HttpPost("{searchId}/items/{itemId}/stream")]
     [Authorize(Policy = AuthPolicy.Any, Roles = AuthRole.ReadWriteOrAdministrator)]
@@ -229,7 +214,8 @@ public class SearchActionsController : ControllerBase
     public async Task<IActionResult> StreamItem(
         [FromRoute] Guid searchId,
         [FromRoute] string itemId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] SearchItemKey? key = null)
     {
         _logger.LogDebug("[SearchActions] Stream request: searchId={SearchId}, itemId={ItemId}", searchId, itemId);
 
@@ -245,52 +231,29 @@ public class SearchActionsController : ControllerBase
             });
         }
 
-        // Parse itemId
-        if (!TryParseItemId(itemId, out var responseIndex, out var fileIndex))
+        var problem = TryResolveItem(search, itemId, key, out var response, out var file);
+        if (problem != null)
         {
-            return BadRequest(new ProblemDetails
-            {
-                Type = "invalid_item_id",
-                Title = "Invalid item ID",
-                Detail = "Item ID must be in format 'responseIndex:fileIndex' or 'responseIndex'"
-            });
-        }
-
-        if (responseIndex < 0 || responseIndex >= search.Responses.Count())
-        {
-            return NotFound(new ProblemDetails
-            {
-                Type = "item_not_found",
-                Title = "Item not found",
-                Detail = "Search result item not found"
-            });
-        }
-
-        var response = search.Responses.ElementAt(responseIndex);
-        var itemParts = itemId.Split(':', StringSplitOptions.TrimEntries);
-        var explicitFileIndex = itemParts.Length == 2;
-        var file = fileIndex >= 0 && fileIndex < response.Files.Count
-            ? response.Files.ElementAt(fileIndex)
-            : explicitFileIndex ? null : response.Files.FirstOrDefault();
-        if (file == null)
-        {
-            return NotFound(new ProblemDetails
-            {
-                Type = "file_not_found",
-                Title = "File not found",
-                Detail = "Search result file not found"
-            });
+            return problem;
         }
 
         var primarySource = response.PrimarySource ?? "scene";
         var contentId = primarySource switch
         {
-            "pod" when response.PodContentRef != null => !string.IsNullOrWhiteSpace(file.ContentId)
-                ? file.ContentId
-                : response.PodContentRef.ContentId,
+            "pod" when response.PodContentRef != null => PodContentIdFor(response, file),
             "mesh" => file.ContentId,
             _ => null,
         };
+
+        if (string.IsNullOrWhiteSpace(contentId) && primarySource == "pod" && response.PodContentRef != null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Type = "pod_content_id_missing",
+                Title = "Pod content ID missing",
+                Detail = "This pod file has no content ID of its own.",
+            });
+        }
 
         if (string.IsNullOrWhiteSpace(contentId))
         {
@@ -308,9 +271,11 @@ public class SearchActionsController : ControllerBase
         var local = _contentLocator.Resolve(contentId, cancellationToken);
         if (local != null)
         {
+            // The web opens this URL in a new tab, which sends no Authorization header.
+            var localTicket = _streamTickets.Create(contentId, "user:" + GetAuthenticatedOwnerKey(), TimeSpan.FromMinutes(2));
             return Ok(new
             {
-                stream_url = $"/api/v0/streams/{Uri.EscapeDataString(contentId)}",
+                stream_url = $"/api/v0/streams/{Uri.EscapeDataString(contentId)}?ticket={Uri.EscapeDataString(localTicket)}",
                 content_id = contentId,
                 source = "pod-local"
             });
@@ -649,6 +614,125 @@ public class SearchActionsController : ControllerBase
         problem.Extensions["filename"] = filename;
         problem.Extensions["exclusion"] = exclusion;
         return StatusCode(StatusCodes.Status403Forbidden, problem);
+    }
+
+    /// <summary>
+    ///     The content ID of a pod file. The response-level <see cref="PodContentRef"/> is derived from the
+    ///     response's first file, so it may only stand in for that file; any other file needs its own ID.
+    /// </summary>
+    private static string? PodContentIdFor(Search.Response response, Search.File file)
+    {
+        if (!string.IsNullOrWhiteSpace(file.ContentId))
+        {
+            return file.ContentId;
+        }
+
+        var first = response.Files?.FirstOrDefault();
+        return response.PodContentRef != null && first != null && string.Equals(first.Filename, file.Filename, StringComparison.Ordinal)
+            ? response.PodContentRef.ContentId
+            : null;
+    }
+
+    /// <summary>
+    ///     Resolves the response and file an action targets. A <paramref name="key"/> matches the exact
+    ///     username and filename the client got from the API, so it is independent of any client-side
+    ///     sorting or filtering. Without a key, <paramref name="itemId"/> is read as server-order indices.
+    /// </summary>
+    /// <returns>An error result, or null when <paramref name="response"/> and <paramref name="file"/> are set.</returns>
+    private IActionResult? TryResolveItem(
+        Search.Search search,
+        string itemId,
+        SearchItemKey? key,
+        out Search.Response response,
+        out Search.File file)
+    {
+        response = null!;
+        file = null!;
+
+        if (key != null)
+        {
+            if (string.IsNullOrWhiteSpace(key.Username) || string.IsNullOrWhiteSpace(key.Filename))
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Type = "invalid_item_key",
+                    Title = "Invalid item key",
+                    Detail = "Item key must contain a username and a filename"
+                });
+            }
+
+            var candidates = search.Responses
+                .Where(candidate => string.Equals(candidate.Username, key.Username, StringComparison.Ordinal))
+                .ToList();
+            foreach (var candidate in candidates)
+            {
+                var match = candidate.Files?.FirstOrDefault(f => string.Equals(f.Filename, key.Filename, StringComparison.Ordinal));
+                if (match != null)
+                {
+                    response = candidate;
+                    file = match;
+                    return null;
+                }
+            }
+
+            if (candidates.Any(candidate => candidate.LockedFiles?.Any(f => string.Equals(f.Filename, key.Filename, StringComparison.Ordinal)) == true))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+                {
+                    Type = "file_locked",
+                    Title = "File locked",
+                    Detail = "The peer has locked this file, so it cannot be downloaded or streamed"
+                });
+            }
+
+            return NotFound(new ProblemDetails
+            {
+                Type = "file_not_found",
+                Title = "File not found",
+                Detail = "Search result file not found"
+            });
+        }
+
+        // Legacy form: "responseIndex:fileIndex" or just the response index, in server order.
+        if (!TryParseItemId(itemId, out var responseIndex, out var fileIndex))
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Type = "invalid_item_id",
+                Title = "Invalid item ID",
+                Detail = "Item ID must be in format 'responseIndex:fileIndex' or 'responseIndex'"
+            });
+        }
+
+        if (responseIndex < 0 || responseIndex >= search.Responses.Count())
+        {
+            return NotFound(new ProblemDetails
+            {
+                Type = "item_not_found",
+                Title = "Item not found",
+                Detail = "Search result item not found"
+            });
+        }
+
+        var indexed = search.Responses.ElementAt(responseIndex);
+        var itemParts = itemId.Split(':', StringSplitOptions.TrimEntries);
+        var explicitFileIndex = itemParts.Length == 2;
+        var indexedFile = fileIndex >= 0 && fileIndex < indexed.Files.Count
+            ? indexed.Files.ElementAt(fileIndex)
+            : explicitFileIndex ? null : indexed.Files.FirstOrDefault();
+        if (indexedFile == null)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Type = "file_not_found",
+                Title = "File not found",
+                Detail = "Search result file not found"
+            });
+        }
+
+        response = indexed;
+        file = indexedFile;
+        return null;
     }
 
     private static bool TryParseItemId(string itemId, out int responseIndex, out int fileIndex)

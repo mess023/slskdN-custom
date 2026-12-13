@@ -11,7 +11,6 @@ using Serilog;
 using slskd.Authentication;
 using slskd.Common.Configuration;
 using slskd.Core.Features;
-using slskd.Player;
 using slskd.Core.API;
 using slskd.Events;
 using slskd.Files;
@@ -64,10 +63,6 @@ public static class ApplicationHostServiceCollectionExtensions
         // as with options, the monitor should be used for services with Singleton lifetime, snapshots for everything else
         // IManagedState should be used where state is being mutated and accessed in the same context
         services.AddManagedState<State>();
-
-        // add configured-only external player integrations.
-        services.AddSingleton<IExternalProcessStarter, ExternalProcessStarter>();
-        services.AddSingleton<IExternalVisualizerLauncher, ExternalVisualizerLauncher>();
 
         // add IHttpClientFactory
         // use through 'using var http = HttpClientFactory.CreateClient()' wherever HTTP calls will be made
@@ -149,14 +144,13 @@ public static class ApplicationHostServiceCollectionExtensions
             _ = sp.GetService<Sharing.ShareGrantAnnouncementService>();
             Log.Debug("[DI] All dependencies resolved, constructing Application...");
             var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();
-            var nowPlayingService = sp.GetRequiredService<NowPlaying.NowPlayingService>();
             var trafficAccountingService = sp.GetRequiredService<Transfers.MultiSource.Metrics.ITrafficAccountingService>();
             var app = new Application(
                 optionsAtStartup, optionsMonitor, state, soulseekClient, fileService,
                 connectionWatchdog, transferService, browseTracker, roomService,
                 userService, messagingService, shareService, searchService,
                 notificationService, relayService, applicationHub, logHub, transfersHub,
-                eventBus, eventService, sp, scopeFactory, nowPlayingService, trafficAccountingService);
+                eventBus, eventService, sp, scopeFactory, trafficAccountingService);
             Log.Debug("[DI] Application singleton constructed successfully");
             return app;
         });

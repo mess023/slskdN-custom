@@ -215,6 +215,28 @@ public class OptionsControllerTests
     }
 
     [Fact]
+    public void ValidateYamlFile_WithLeftoverPlayerBlock_IsRejectedAsUnknownProperty()
+    {
+        // The player options were removed. Startup binding ignores a leftover block, but the
+        // strict YAML editor validation rejects it like any other unknown top-level key.
+        var controller = CreateController();
+        var identity = new System.Security.Claims.ClaimsIdentity(
+            new[] { new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, AuthRole.AdministratorOnly) },
+            "Test");
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { User = new System.Security.Claims.ClaimsPrincipal(identity) },
+        };
+
+        var result = controller.ValidateYamlFile("player:\n  external_visualizer:\n    enabled: false");
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        var text = Assert.IsType<string>(ok.Value);
+        Assert.StartsWith("Invalid YAML configuration: ", text);
+        Assert.Contains("player", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void TryValidateYaml_WithInvalidOptions_PopulatesDetailForAdministratorOnlyCallers()
     {
         // UpdateYamlFile (Administrator-only) needs the specific validation reason so users

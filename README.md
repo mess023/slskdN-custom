@@ -60,8 +60,6 @@ See the [UI localization roadmap](docs/localization-roadmap.md) for supported la
   acquisition workflows and their safeguards.
 - [Messages, rooms, and pods](docs/pods-and-rooms.md) — review the distinct
   Soulseek and mesh messaging surfaces.
-- [Player and listening parties](docs/listening-party.md) — configure local
-  playback and optional shared listening.
 - [System settings](docs/system-surfaces.md) — manage policies, integrations,
   metrics, diagnostics, and local experience preferences.
 

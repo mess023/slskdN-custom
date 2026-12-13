@@ -1,5 +1,7 @@
 # ADR-0015: Listen-Along Subscriptions
 
+**Status**: Superseded - the listen-along subscriptions this ADR decides were removed with the browser player in December 2026
+
 ## Context
 
 SignalR groups authorize no subsequent publication. Checking pod membership at

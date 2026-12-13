@@ -53,6 +53,8 @@ vi.mock('../DiscoveryGraphModal', () => ({ default: () => null }));
 vi.mock('../Response', () => ({
   buildDownloadRequestFiles: vi.fn(() => []),
   buildSearchItemActionPath: vi.fn(() => ''),
+  openPeerStream: vi.fn(),
+  openSearchItemStream: vi.fn(),
   default: ({ response, userGroup, userGroupLoading }) => (
     <div
       data-group={userGroup || ''}

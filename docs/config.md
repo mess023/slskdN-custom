@@ -210,28 +210,15 @@ Aliases:
 
 ## Collection share endpoints
 
-Cross-node collection shares include an owner URL so recipients can stream
-items or use **Backfill All**. Set `sharing.externalEndpoint` to the base URL
+Cross-node collection shares include an owner URL. Set `sharing.externalEndpoint` to the base URL
 other peers can reach, including a reverse-proxy path when used. The default is
 empty; without it, newly announced shares do not advertise an HTTP endpoint.
 Use a public HTTPS URL where available.
 
-Public owner URLs continue to use the outbound public-address guard. For an
-owner reachable only on a private LAN or loopback network, a recipient operator
-can allow one exact IP origin with `sharing.trustedPrivateOwnerOrigins`. This
-setting accepts only private, unique-local, or loopback IP literals with an
-optional port; it does not accept hostnames, link-local or reserved addresses.
-Redirects remain disabled. Add the origin only when you trust that service.
-
 ```yaml
 sharing:
   externalEndpoint: "https://shares.example.net/slskd"
-  trustedPrivateOwnerOrigins:
-    - "http://192.168.1.40:5030"
 ```
-
-Each recipient configures its own trusted private origins. Public Internet
-endpoints need no allowlist entry.
 
 ## Filters
 

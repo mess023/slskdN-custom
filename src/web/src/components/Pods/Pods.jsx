@@ -8,7 +8,6 @@ import './Pods.css';
 import { urlBase } from '../../config';
 import * as pods from '../../lib/pods';
 import PlaceholderSegment from '../Shared/PlaceholderSegment';
-import PodListenAlongPanel from '../Player/PodListenAlongPanel';
 import PortForwarding from './PortForwarding';
 import VpnGatewayConfig from './VpnGatewayConfig';
 import { TooltipButton } from '../Shared';
@@ -834,15 +833,6 @@ export class Pods extends Component {
                   />
                 )}
               </div>
-              {activeChannelId && activeChannel?.kind !== 'Direct' && (
-                <PodListenAlongPanel
-                  channelId={activeChannelId}
-                  compact
-                  podId={activePodId}
-                  user={this.props.state?.user?.username}
-                />
-              )}
-
               {podDetail.channels?.length > 0 ? (
                 <>
                   <div className="pod-channel-selector">

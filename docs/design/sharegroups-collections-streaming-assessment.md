@@ -4,6 +4,8 @@
 **Purpose:** Assess validity and feasibility; merge ideas into existing slskdn code and recent changes.  
 **Principle:** Additive, feature-flagged; no client-supplied paths; capability-based access; single-range streaming; mesh search offline.
 
+> **Status:** share streaming was later removed. `GET /api/v0/streams/{contentId}` now accepts normal auth only (no share token or share ticket), and the share manifest no longer carries `streamUrl`. The `AllowStream` and `MaxConcurrentStreams` share-policy fields remain in the persisted schema and the share-grant wire format.
+
 ---
 
 ## 1. Mapping: Ticket vs Existing slskdn
@@ -89,6 +91,8 @@
 | Ticket | Existing | Assessment |
 |--------|----------|------------|
 | `GET /api/v0/shares/{shareId}/manifest` | — | **New.** Auth: token or normal. Response: collection metadata, ordered items, per-item `contentId` and `streamUrl` (template with token if token auth). If `AllowStream=false`, omit streamUrl or 403. |
+
+> **Status:** `streamUrl` was later removed from the manifest together with share streaming.
 
 ---
 
@@ -200,7 +204,7 @@
 **Phase 3 (streaming)** ✅ COMPLETE  
 8. `IStreamSessionLimiter` + rate-limit policies for stream and manifest.  
 9. `GET /api/v0/streams/{contentId}` with range, token or normal auth, single-range only.  
-10. Manifest `streamUrl` template and policy (`AllowStream`).
+10. Manifest `streamUrl` template and policy (`AllowStream`). Later removed with share streaming.
 
 **Phase 4 (mesh search improvements)** ✅ COMPLETE  
 11. Mesh types: optional `mediaKinds`, `contentId`/`hash` in hits; query length and time cap in `MeshSearchRpcHandler`. ✅ DONE  
@@ -249,6 +253,6 @@ Completed 2026-05-01: `ShareTokenService` uses constant-time collection-audience
 **Status:**
 - ✅ **Phase 1 (foundations)**: Complete - Feature flags, `IContentLocator`, `IShareTokenService` implemented
 - ✅ **Phase 2 (collections and sharing)**: Complete - Models, repos, `ISharingService`, APIs implemented with tests
-- ✅ **Phase 3 (streaming)**: Complete - `IStreamSessionLimiter`, `GET /api/v0/streams/{contentId}` endpoint, range request support, token/normal auth, comprehensive tests
+- ✅ **Phase 3 (streaming)**: Complete - `IStreamSessionLimiter`, `GET /api/v0/streams/{contentId}` endpoint, range request support, token/normal auth (share-token auth later removed), comprehensive tests
 - ✅ **Phase 4 (mesh search improvements)**: Complete - `MediaKinds`, `ContentId`, `Hash` in `MeshSearchFileDto`, `SearchResponseMerger` normalization, `MeshParallelSearch` flag wired
 - ✅ **Phase 5 (optional)**: Complete - `IMeshContentFetcher` with size/hash validation, `GET /api/v0/relay/streams/{contentId}` endpoint for relay streaming fallback

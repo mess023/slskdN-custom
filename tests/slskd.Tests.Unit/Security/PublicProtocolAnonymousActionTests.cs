@@ -44,14 +44,12 @@ public class PublicProtocolAnonymousActionTests
     }
 
     [Fact]
-    public void StreamingController_RemainsAnonymousForTokenBackedTransport()
+    public void StreamingController_OnlyGetRemainsAnonymous()
     {
         AssertControllerRequiresAuthenticationByDefault(typeof(StreamsController));
         AssertAnonymousActions(
             typeof(StreamsController),
-            nameof(StreamsController.CreateShareTicket),
-            nameof(StreamsController.Get),
-            nameof(StreamsController.Transcode));
+            nameof(StreamsController.Get));
     }
 
     [Fact]

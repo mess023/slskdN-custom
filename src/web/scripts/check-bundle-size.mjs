@@ -24,16 +24,7 @@ if (assets.length === 0) {
 
 const sizes = assets.map((filePath) => ({ filePath, bytes: fs.statSync(filePath).size }));
 const totalBytes = sizes.reduce((total, asset) => total + asset.bytes, 0);
-const oversized = sizes.filter(
-  (asset) =>
-    asset.bytes > maxChunkBytes &&
-    !path.basename(asset.filePath).startsWith('milkdrop-presets-')
-);
-const lazyLargeChunks = sizes.filter(
-  (asset) =>
-    asset.bytes > maxChunkBytes &&
-    path.basename(asset.filePath).startsWith('milkdrop-presets-')
-);
+const oversized = sizes.filter((asset) => asset.bytes > maxChunkBytes);
 for (const asset of oversized) {
   console.error(
     `Bundle budget exceeded: ${path.relative(root, asset.filePath)} is ${(asset.bytes / 1024).toFixed(1)} KB (limit ${(maxChunkBytes / 1024).toFixed(1)} KB).`
@@ -63,9 +54,4 @@ if (process.argv.includes('--write-baseline')) {
 }
 
 console.log(`Checked ${assets.length} assets (${(totalBytes / 1024 / 1024).toFixed(2)} MB total).`);
-for (const asset of lazyLargeChunks) {
-  console.log(
-    `  ${(asset.bytes / 1024).toFixed(1)} KB ${path.relative(root, asset.filePath)} (lazy visualizer exception)`
-  );
-}
 if (oversized.length > 0 || totalBytes > maxTotalBytes) process.exit(1);

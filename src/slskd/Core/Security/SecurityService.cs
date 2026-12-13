@@ -51,8 +51,7 @@ namespace slskd
     /// </summary>
     /// <remarks>
     ///     HARDENING-2026-04-20 H13: scopes let an API key (or a JWT derived from one) be
-    ///     restricted to specific endpoints — e.g., a Plex webhook key that can only POST to
-    ///     <c>/api/v0/NowPlaying/webhook</c>.
+    ///     restricted to the endpoints marked with a matching <c>[RequireScope]</c>.
     /// </remarks>
     public static class SlskdClaims
     {

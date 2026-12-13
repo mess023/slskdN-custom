@@ -111,7 +111,7 @@ describe('getThemeTokens', () => {
 });
 
 describe('applyPalette', () => {
-  it('keeps the focus outline above 3:1 on every dark player surface in every palette', () => {
+  it('keeps the focus outline above 3:1 on every dark surface in every palette', () => {
     try {
       for (const palette of THEME_PALETTES) {
         applyPalette('dark', palette.id);
@@ -123,7 +123,7 @@ describe('applyPalette', () => {
         expect(focusColor).toEqual(tokens.primaryScale[0].split(' ').map(Number));
         for (const surfaceIndex of [6, 7, 8, 9]) {
           const ratio = contrastRatio(focusColor, tokens.surfaceScale[surfaceIndex].split(' ').map(Number));
-          expect(ratio, `${palette.name} focus contrast on Player surface ${surfaceIndex}`).toBeGreaterThanOrEqual(3);
+          expect(ratio, `${palette.name} focus contrast on surface ${surfaceIndex}`).toBeGreaterThanOrEqual(3);
         }
       }
     } finally {

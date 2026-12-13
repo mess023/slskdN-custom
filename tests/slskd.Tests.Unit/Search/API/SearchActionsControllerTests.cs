@@ -6,8 +6,10 @@ namespace slskd.Tests.Unit.Search.API;
 using System;
 using System.IO;
 using System.Reflection;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -737,6 +739,450 @@ public class SearchActionsControllerTests
         Assert.Equal(searchText, captured[0].SearchText);
     }
 
+    [Fact]
+    public async Task StreamItem_WhenPodContentIsLocal_ReturnsTicketedUrlThatStreamsWithoutAuthorization()
+    {
+        var searchId = Guid.NewGuid();
+        var contentId = "content:test:pod/local";
+        var path = Path.Combine(Path.GetTempPath(), $"slskdn-pod-stream-{Guid.NewGuid():N}.flac");
+        await System.IO.File.WriteAllBytesAsync(path, new byte[] { 4, 5, 6 });
+        try
+        {
+            var searchService = new Mock<ISearchService>();
+            searchService
+                .Setup(service => service.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<slskd.Search.Search, bool>>>(), true))
+                .ReturnsAsync(new slskd.Search.Search
+                {
+                    Id = searchId,
+                    Responses = new[]
+                    {
+                        new slskd.Search.Response
+                        {
+                            Username = "pod-peer",
+                            PrimarySource = "pod",
+                            PodContentRef = new PodContentRef { ContentId = contentId },
+                            Files = new[] { new slskd.Search.File { Filename = "track.flac", Size = 3 } },
+                        },
+                    },
+                });
+            var locator = new Mock<IContentLocator>();
+            locator.Setup(service => service.Resolve(contentId, It.IsAny<CancellationToken>()))
+                .Returns(new ResolvedContent(path, 3, "audio/flac"));
+            var tickets = new StreamTicketService();
+            var controller = CreateController(searchService: searchService, contentLocator: locator, streamTickets: tickets);
+            controller.ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "alice") }, "Test")),
+                },
+            };
+
+            var result = await controller.StreamItem(searchId, "0:0", CancellationToken.None);
+
+            var ok = Assert.IsType<OkObjectResult>(result);
+            var streamUrl = Assert.IsType<string>(ok.Value!.GetType().GetProperty("stream_url")!.GetValue(ok.Value));
+            var prefix = $"/api/v0/streams/{Uri.EscapeDataString(contentId)}?ticket=";
+            Assert.StartsWith(prefix, streamUrl);
+            var ticket = Uri.UnescapeDataString(streamUrl[prefix.Length..]);
+            Assert.Equal("user:alice", tickets.Validate(ticket, contentId)?.OwnerKey);
+
+            // Redeem the URL the way a new browser tab does: no Authorization header, no user.
+            var limiter = new StreamSessionLimiter();
+            var streams = new StreamsController(
+                locator.Object,
+                limiter,
+                tickets,
+                new TestOptionsMonitor<slskd.Options>(new slskd.Options
+                {
+                    Feature = new slskd.Options.FeatureOptions { Streaming = true },
+                }));
+            streams.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+            streams.HttpContext.Request.QueryString = QueryString.Create("ticket", ticket);
+
+            var file = Assert.IsType<FileStreamResult>(streams.Get(contentId, CancellationToken.None));
+            using (file.FileStream)
+            {
+                var buffer = new byte[4];
+                Assert.Equal(3, file.FileStream.Read(buffer, 0, 4));
+                Assert.Equal(new byte[] { 4, 5, 6 }, buffer[..3]);
+            }
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
+    // The response-level PodContentRef is derived from the first file, so it must not stand in for another file.
+    [Fact]
+    public async Task PodItem_WhenNonFirstFileHasNoContentId_RefusesInsteadOfUsingTheFirstFilesId()
+    {
+        var searchId = Guid.NewGuid();
+        var searchService = new Mock<ISearchService>();
+        searchService
+            .Setup(service => service.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<slskd.Search.Search, bool>>>(), true))
+            .ReturnsAsync(new slskd.Search.Search
+            {
+                Id = searchId,
+                Responses = new[]
+                {
+                    new slskd.Search.Response
+                    {
+                        Username = "pod-peer",
+                        PrimarySource = "pod",
+                        PodContentRef = new PodContentRef { ContentId = "content:first" },
+                        Files = new[]
+                        {
+                            new slskd.Search.File { Filename = "Music/first.flac", Size = 1 },
+                            new slskd.Search.File { Filename = "Music/second.flac", Size = 2 },
+                        },
+                    },
+                },
+            });
+        var locator = new Mock<IContentLocator>();
+        var controller = CreateController(searchService: searchService, contentLocator: locator);
+
+        var stream = Assert.IsType<BadRequestObjectResult>(await controller.StreamItem(searchId, "0:1", CancellationToken.None));
+        Assert.Equal("pod_content_id_missing", Assert.IsType<ProblemDetails>(stream.Value).Type);
+
+        var download = Assert.IsType<BadRequestObjectResult>(await controller.DownloadItem(searchId, "0:1", CancellationToken.None));
+        Assert.Equal("pod_content_id_missing", Assert.IsType<ProblemDetails>(download.Value).Type);
+
+        locator.Verify(service => service.Resolve(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // Server order is alice, bob, carol. The web sorts and filters its own copy, so a client row index such as
+    // "0:0" can point at any of these; the key must still select the file the user picked.
+    private const string UnicodeFilename = "Music\\Bob: Live\\02 - Ünïcode ☃.flac";
+    private const string LockedFilename = "Music\\Bob\\03 - locked.flac";
+
+    [Theory]
+    [InlineData("alice", "Music\\Alice\\02 song.flac", 12)]
+    [InlineData("bob", "Music\\Bob\\01 - a.flac", 21)]
+    [InlineData("bob", UnicodeFilename, 22)]
+    [InlineData("carol", "Music\\Carol\\01.flac", 31)]
+    public async Task DownloadItem_WithKey_EnqueuesTheKeyedFileWhateverTheClientOrder(string username, string filename, long size)
+    {
+        var searchId = Guid.NewGuid();
+        var searchService = CreateKeyedSearchService(searchId, withContentIds: false);
+        string? capturedUsername = null;
+        DownloadEnqueueRequest[] captured = Array.Empty<DownloadEnqueueRequest>();
+        var downloadService = new Mock<IDownloadService>();
+        downloadService
+            .Setup(service => service.EnqueueAsync(
+                It.IsAny<string>(),
+                It.IsAny<IEnumerable<DownloadEnqueueRequest>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((string user, IEnumerable<DownloadEnqueueRequest> files, CancellationToken _) =>
+            {
+                capturedUsername = user;
+                captured = files.ToArray();
+            })
+            .ReturnsAsync((
+                new List<slskd.Transfers.Transfer> { new() { Id = Guid.NewGuid() } },
+                new List<string>()));
+        var controller = CreateController(searchService: searchService, downloadService: downloadService);
+
+        // "0:0" is a stale client row index; with a key it must be ignored.
+        var result = await controller.DownloadItem(
+            searchId,
+            "0:0",
+            CancellationToken.None,
+            key: new SearchItemKey { Username = username, Filename = filename });
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(username, capturedUsername);
+        var request = Assert.Single(captured);
+        Assert.Equal(filename, request.Filename);
+        Assert.Equal(size, request.Size);
+    }
+
+    [Theory]
+    [InlineData("alice", "Music\\Alice\\02 song.flac", 12)]
+    [InlineData("bob", "Music\\Bob\\01 - a.flac", 21)]
+    [InlineData("bob", UnicodeFilename, 22)]
+    [InlineData("carol", "Music\\Carol\\01.flac", 31)]
+    public async Task StreamItem_WithKey_TicketsTheKeyedFileWhateverTheClientOrder(string username, string filename, long size)
+    {
+        var searchId = Guid.NewGuid();
+        MeshStreamTicketRequest? captured = null;
+        var meshTickets = new Mock<IMeshStreamTicketService>();
+        meshTickets
+            .Setup(service => service.Create(It.IsAny<MeshStreamTicketRequest>(), It.IsAny<string>(), It.IsAny<TimeSpan>()))
+            .Callback((MeshStreamTicketRequest request, string _, TimeSpan _) => captured = request)
+            .Returns((MeshStreamTicketRequest request, string owner, TimeSpan _) => new MeshStreamTicket(
+                "ticket-1", request.ContentId, request.Filename, request.PeerId, request.ExpectedSize, request.ExpectedHash, owner, DateTimeOffset.UtcNow.AddMinutes(2), "audio/flac"));
+        var controller = CreateController(
+            searchService: CreateKeyedSearchService(searchId, withContentIds: true),
+            meshStreamTickets: meshTickets.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+        var result = await controller.StreamItem(
+            searchId,
+            "0:0",
+            CancellationToken.None,
+            new SearchItemKey { Username = username, Filename = filename });
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("/api/v0/mesh-streams/ticket-1", ok.Value!.GetType().GetProperty("stream_url")!.GetValue(ok.Value));
+        Assert.NotNull(captured);
+        Assert.Equal("content:" + filename, captured!.ContentId);
+        Assert.Equal(filename, captured.Filename);
+        Assert.Equal(username, captured.PeerId);
+        Assert.Equal(size, captured.ExpectedSize);
+    }
+
+    [Fact]
+    public async Task DownloadItem_WithKeyOnSceneResponse_EnqueuesTheKeyedFileNotTheFirstFile()
+    {
+        var searchId = Guid.NewGuid();
+        var searchService = new Mock<ISearchService>();
+        searchService
+            .Setup(service => service.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<slskd.Search.Search, bool>>>(), true))
+            .ReturnsAsync(new slskd.Search.Search
+            {
+                Id = searchId,
+                Responses = new[]
+                {
+                    new slskd.Search.Response
+                    {
+                        Username = "alice",
+                        PrimarySource = "scene",
+                        SourceProviders = new List<string> { "scene" },
+                        SceneContentRef = new SceneContentRef { Username = "alice", Filename = "Music\\Alice\\01.flac", Size = 11 },
+                        Files = new[] { new slskd.Search.File { Filename = "Music\\Alice\\01.flac", Size = 11 } },
+                    },
+                    new slskd.Search.Response
+                    {
+                        Username = "bob",
+                        PrimarySource = "scene",
+                        SourceProviders = new List<string> { "scene" },
+                        SceneContentRef = new SceneContentRef { Username = "bob", Filename = "Music\\Bob\\01 - first.flac", Size = 21 },
+                        Files = new[]
+                        {
+                            new slskd.Search.File { Filename = "Music\\Bob\\01 - first.flac", Size = 21 },
+                            new slskd.Search.File { Filename = UnicodeFilename, Size = 22 },
+                            new slskd.Search.File { Filename = "Music\\Bob\\03 - third.flac", Size = 23 },
+                        },
+                    },
+                },
+            });
+        string? capturedUsername = null;
+        DownloadEnqueueRequest[] captured = Array.Empty<DownloadEnqueueRequest>();
+        var downloadService = new Mock<IDownloadService>();
+        downloadService
+            .Setup(service => service.EnqueueAsync(
+                It.IsAny<string>(),
+                It.IsAny<IEnumerable<DownloadEnqueueRequest>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((string user, IEnumerable<DownloadEnqueueRequest> files, CancellationToken _) =>
+            {
+                capturedUsername = user;
+                captured = files.ToArray();
+            })
+            .ReturnsAsync((
+                new List<slskd.Transfers.Transfer> { new() { Id = Guid.NewGuid() } },
+                new List<string>()));
+        var controller = CreateController(searchService: searchService, downloadService: downloadService);
+
+        var result = await controller.DownloadItem(
+            searchId,
+            "0:0",
+            CancellationToken.None,
+            key: new SearchItemKey { Username = "bob", Filename = UnicodeFilename });
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("bob", capturedUsername);
+        var request = Assert.Single(captured);
+        Assert.Equal(UnicodeFilename, request.Filename);
+        Assert.Equal(22, request.Size);
+    }
+
+    [Fact]
+    public async Task DownloadItem_WithKeyOnSceneResponse_AppliesExclusionToTheKeyedFileNotTheFirstFile()
+    {
+        const string blocked = "Music\\Bob\\01 - blocked.flac";
+        const string allowed = "Music\\Bob\\02 - allowed.flac";
+        var searchId = Guid.NewGuid();
+        var searchService = new Mock<ISearchService>();
+        searchService
+            .Setup(service => service.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<slskd.Search.Search, bool>>>(), true))
+            .ReturnsAsync(new slskd.Search.Search
+            {
+                Id = searchId,
+                Responses = new[]
+                {
+                    new slskd.Search.Response
+                    {
+                        Username = "bob",
+                        PrimarySource = "scene",
+                        SourceProviders = new List<string> { "scene" },
+                        SceneContentRef = new SceneContentRef { Username = "bob", Filename = blocked, Size = 21 },
+                        Files = new[]
+                        {
+                            new slskd.Search.File { Filename = blocked, Size = 21 },
+                            new slskd.Search.File { Filename = allowed, Size = 22 },
+                        },
+                    },
+                },
+            });
+        DownloadEnqueueRequest[] captured = Array.Empty<DownloadEnqueueRequest>();
+        var downloadService = new Mock<IDownloadService>();
+        downloadService
+            .Setup(service => service.EnqueueAsync(
+                It.IsAny<string>(),
+                It.IsAny<IEnumerable<DownloadEnqueueRequest>>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((string _, IEnumerable<DownloadEnqueueRequest> files, CancellationToken _) => captured = files.ToArray())
+            .ReturnsAsync((
+                new List<slskd.Transfers.Transfer> { new() { Id = Guid.NewGuid() } },
+                new List<string>()));
+        var controller = CreateController(
+            searchService: searchService,
+            downloadService: downloadService,
+            downloadExclusions: new[] { "blocked" });
+
+        var allowedResult = await controller.DownloadItem(
+            searchId,
+            "key",
+            CancellationToken.None,
+            key: new SearchItemKey { Username = "bob", Filename = allowed });
+
+        Assert.IsType<OkObjectResult>(allowedResult);
+        Assert.Equal(allowed, Assert.Single(captured).Filename);
+
+        var blockedResult = await controller.DownloadItem(
+            searchId,
+            "key",
+            CancellationToken.None,
+            key: new SearchItemKey { Username = "bob", Filename = blocked });
+
+        var forbidden = Assert.IsType<ObjectResult>(blockedResult);
+        Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+        var details = Assert.IsType<ProblemDetails>(forbidden.Value);
+        Assert.Equal("download_blocked", details.Type);
+        Assert.Equal(blocked, details.Extensions["filename"]);
+        downloadService.Verify(
+            service => service.EnqueueAsync(It.IsAny<string>(), It.IsAny<IEnumerable<DownloadEnqueueRequest>>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Theory]
+    [InlineData("dave", "Music\\Bob\\01 - a.flac")]
+    [InlineData("bob", "Music\\Alice\\02 song.flac")]
+    [InlineData("bob", "music\\bob\\01 - a.flac")]
+    [InlineData("Bob", "Music\\Bob\\01 - a.flac")]
+    [InlineData("bob", "Music/Bob/01 - a.flac")]
+    public async Task Actions_WithUnknownKey_ReturnFileNotFound(string username, string filename)
+    {
+        var searchId = Guid.NewGuid();
+        var downloadService = new Mock<IDownloadService>();
+        var meshTickets = new Mock<IMeshStreamTicketService>();
+        var controller = CreateController(
+            searchService: CreateKeyedSearchService(searchId, withContentIds: true),
+            downloadService: downloadService,
+            meshStreamTickets: meshTickets.Object);
+        var key = new SearchItemKey { Username = username, Filename = filename };
+
+        foreach (var result in new[]
+        {
+            await controller.DownloadItem(searchId, "0:0", CancellationToken.None, key: key),
+            await controller.StreamItem(searchId, "0:0", CancellationToken.None, key),
+        })
+        {
+            var notFound = Assert.IsType<NotFoundObjectResult>(result);
+            Assert.Equal("file_not_found", Assert.IsType<ProblemDetails>(notFound.Value).Type);
+        }
+
+        downloadService.VerifyNoOtherCalls();
+        meshTickets.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Actions_WithLockedFileKey_RefuseWithFileLocked()
+    {
+        var searchId = Guid.NewGuid();
+        var downloadService = new Mock<IDownloadService>();
+        var meshTickets = new Mock<IMeshStreamTicketService>();
+        var controller = CreateController(
+            searchService: CreateKeyedSearchService(searchId, withContentIds: true),
+            downloadService: downloadService,
+            meshStreamTickets: meshTickets.Object);
+        var key = new SearchItemKey { Username = "bob", Filename = LockedFilename };
+
+        foreach (var result in new[]
+        {
+            await controller.DownloadItem(searchId, "1:0", CancellationToken.None, key: key),
+            await controller.StreamItem(searchId, "1:0", CancellationToken.None, key),
+        })
+        {
+            var forbidden = Assert.IsType<ObjectResult>(result);
+            Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+            var details = Assert.IsType<ProblemDetails>(forbidden.Value);
+            Assert.Equal("file_locked", details.Type);
+            Assert.Equal("File locked", details.Title);
+        }
+
+        downloadService.VerifyNoOtherCalls();
+        meshTickets.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null, "Music\\Bob\\01 - a.flac")]
+    [InlineData("bob", null)]
+    [InlineData("bob", " ")]
+    public async Task Actions_WithIncompleteKey_ReturnBadRequest(string? username, string? filename)
+    {
+        var searchId = Guid.NewGuid();
+        var controller = CreateController(searchService: CreateKeyedSearchService(searchId, withContentIds: true));
+        var key = new SearchItemKey { Username = username, Filename = filename };
+
+        foreach (var result in new[]
+        {
+            await controller.DownloadItem(searchId, "0:0", CancellationToken.None, key: key),
+            await controller.StreamItem(searchId, "0:0", CancellationToken.None, key),
+        })
+        {
+            var badRequest = Assert.IsType<BadRequestObjectResult>(result);
+            Assert.Equal("invalid_item_key", Assert.IsType<ProblemDetails>(badRequest.Value).Type);
+        }
+    }
+
+    private static Mock<ISearchService> CreateKeyedSearchService(Guid searchId, bool withContentIds)
+    {
+        slskd.Search.File File(string filename, long size) => new()
+        {
+            Filename = filename,
+            Size = size,
+            ContentId = withContentIds ? "content:" + filename : null,
+        };
+
+        slskd.Search.Response Response(string username, slskd.Search.File[] files, params slskd.Search.File[] locked) => new()
+        {
+            Username = username,
+            PrimarySource = "mesh",
+            SourceProviders = new List<string> { "mesh" },
+            Files = files,
+            LockedFiles = locked,
+        };
+
+        var searchService = new Mock<ISearchService>();
+        searchService
+            .Setup(service => service.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<slskd.Search.Search, bool>>>(), true))
+            .ReturnsAsync(new slskd.Search.Search
+            {
+                Id = searchId,
+                Responses = new[]
+                {
+                    Response("alice", new[] { File("Music\\Alice\\01 intro.flac", 11), File("Music\\Alice\\02 song.flac", 12) }),
+                    Response("bob", new[] { File("Music\\Bob\\01 - a.flac", 21), File(UnicodeFilename, 22) }, File(LockedFilename, 23)),
+                    Response("carol", new[] { File("Music\\Carol\\01.flac", 31) }),
+                },
+            });
+        return searchService;
+    }
+
     private static SearchActionsController CreateController(
         Mock<ISearchService>? searchService = null,
         Mock<IMeshContentFetcher>? meshFetcher = null,
@@ -744,7 +1190,11 @@ public class SearchActionsControllerTests
         Mock<IMeshDirectory>? meshDirectory = null,
         string? incompleteDir = null,
         ILogger<SearchActionsController>? logger = null,
-        slskd.Common.Security.SecurityOptions? security = null)
+        slskd.Common.Security.SecurityOptions? security = null,
+        Mock<IContentLocator>? contentLocator = null,
+        IStreamTicketService? streamTickets = null,
+        IMeshStreamTicketService? meshStreamTickets = null,
+        string[]? downloadExclusions = null)
     {
         var options = new Mock<IOptionsMonitor<slskd.Options>>();
         options.SetupGet(x => x.CurrentValue).Returns(new slskd.Options
@@ -754,15 +1204,20 @@ public class SearchActionsControllerTests
                 Downloads = incompleteDir ?? "/tmp",
                 Incomplete = incompleteDir ?? "/tmp",
             },
-            Security = security ?? new slskd.Common.Security.SecurityOptions()
+            Security = security ?? new slskd.Common.Security.SecurityOptions(),
+            Filters = new slskd.Options.FiltersOptions
+            {
+                Download = new slskd.Options.FiltersOptions.DownloadFilterOptions { Exclude = downloadExclusions ?? Array.Empty<string>() },
+            },
         });
 
         return new SearchActionsController(
             (searchService ?? new Mock<ISearchService>()).Object,
             (downloadService ?? new Mock<IDownloadService>()).Object,
-            Mock.Of<IContentLocator>(),
+            (contentLocator ?? new Mock<IContentLocator>()).Object,
             (meshFetcher ?? new Mock<IMeshContentFetcher>()).Object,
-            Mock.Of<IMeshStreamTicketService>(),
+            meshStreamTickets ?? Mock.Of<IMeshStreamTicketService>(),
+            streamTickets ?? new StreamTicketService(),
             (meshDirectory ?? new Mock<IMeshDirectory>()).Object,
             options.Object,
             logger ?? NullLogger<SearchActionsController>.Instance);

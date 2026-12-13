@@ -1,5 +1,7 @@
 # ADR-0019: Persistent Player Ownership of Explicit Host Broadcasts
 
+**Status**: Superseded - the browser player and listening party were removed in December 2026
+
 ## Context
 
 Manual room publication belonged to a route-owned panel. Player transport

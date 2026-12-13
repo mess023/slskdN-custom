@@ -187,7 +187,6 @@ const SearchDetail = ({
     true,
   );
   const flatView = useExperiencePreference('searchFlatView', true);
-  const playerVisible = useExperiencePreference('playerVisible', true);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(undefined);
@@ -1284,7 +1283,7 @@ const SearchDetail = ({
           />
         )}
         {loaded && !flatView &&
-          visibleResults.map((r, index) => (
+          visibleResults.map((r) => (
             <Response
               disabled={disabled}
               destination={downloadDestination}
@@ -1302,9 +1301,7 @@ const SearchDetail = ({
                 setQualitySignalVersion((version) => version + 1)
               }
               onUnblock={() => handleUnblockUser(r.username)}
-              playerVisible={playerVisible}
               response={r}
-              responseIndex={index}
               searchId={id}
               searchText={search.searchText}
               candidateRank={r.candidateRank}

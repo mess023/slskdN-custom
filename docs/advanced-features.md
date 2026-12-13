@@ -8,7 +8,6 @@ This guide covers advanced features and how to use them effectively.
 - [Scene ↔ Pod Bridging](#scene--pod-bridging)
 - [Collections & Sharing](#collections--sharing)
 - [Streaming](#streaming)
-- [Integrated Web Player](#integrated-web-player)
 - [System Admin Surfaces](#system-admin-surfaces)
 - [Pods, Rooms, And Messages](#pods-rooms-and-messages)
 - [Wishlist & Background Search](#wishlist--background-search)
@@ -127,40 +126,23 @@ Create and share collections of content with other users.
    - **Pod-Only**: Only visible within your pod
 3. **Grant Access**: 
    - Add specific users
-   - Set permissions (view, download)
 4. **Share Link**: Copy and share collection link
 
-### Downloading Shared Collections
+### Viewing Shared Collections
 
 1. **Receive Share Grant**: Via message or link
 2. **View Collection**: Open shared collection
 3. **Browse Items**: See all items in collection
-4. **Backfill All**: Download entire collection with one click
-   - Validates download permissions
-   - Supports HTTP downloads (cross-node)
-   - Falls back to Soulseek if needed
 
 ## Streaming
 
-Stream shared, downloaded, and collection-backed audio through slskdN's integrated HTTP range endpoint.
+Stream shared and downloaded audio through slskdN's integrated HTTP range endpoint.
 
 ### How Streaming Works
 
-1. **Resolve Content**: slskdN resolves a `ContentId` from indexed content, a share grant, or configured local share/download roots.
-2. **Serve Ranges**: The browser requests `GET /api/v0/streams/{contentId}` with standard HTTP range headers for playback and seeking.
-3. **Enforce Boundaries**: Normal authentication, share tokens, stream caps, and path restrictions still apply.
-4. **Play Locally**: The Web UI player owns browser audio output, so local mute and PWA controls stay device-local.
-
-### Web Player
-
-The persistent player sits above the footer and can collapse into a small drawer bar. It supports:
-
-- Collection playback and a two-pane collection picker modal.
-- Shared/downloaded local audio playback and a searchable file browser modal.
-- Play/pause, stop, previous/next, rewind, fast-forward, browser-local mute, and Media Session controls.
-- Optional MilkDrop visualizer, lightweight analyzer, equalizer, synced lyrics, crossfade, karaoke-style center-channel reduction, and ListenBrainz now-playing/scrobble submission.
-
-See [Listening Party and Player](listening-party.md) for the full protocol and UI behavior.
+1. **Resolve Content**: slskdN resolves a `ContentId` from indexed content or configured local share/download roots.
+2. **Serve Ranges**: With normal authentication, `GET /api/v0/streams/{contentId}` honours standard HTTP range headers for seeking. The `?ticket=` URL that the search Stream action returns for a local pod result is served as one full response without range support.
+3. **Enforce Boundaries**: Normal authentication, stream caps, and path restrictions still apply.
 
 ### Enabling Streaming
 
@@ -175,66 +157,20 @@ feature:
 
 Open **System → Experience** to configure browser-local presentation choices.
 These settings are saved in the current browser and do not change server
-configuration or start new searches or downloads. Hiding the player stops
-current playback and clears its local queue.
+configuration or start new searches or downloads.
 
-- **Show browser player** keeps or hides the persistent music player. Turning
-  it off stops current local playback, clears the browser player queue, hides
-  Search's Stream action, and prevents other Web UI play controls from starting
-  playback. A small **Show player** control remains at the same bottom edge so
-  the player can be restored without returning to System settings.
 - **Show album candidates** keeps or hides the album-candidate review panel on
   song search pages. The panel only groups results already received; hiding it
   does not change the search request or contact additional peers.
 
-Both preferences are enabled by default and take effect immediately after
+This preference is enabled by default and takes effect immediately after
 clicking **Save Local Preferences**.
 
 ### Streaming Limitations
 
 - **Configured Roots Only**: Local fallback resolution is limited to configured non-excluded shares and the configured downloads directory.
-- **No New Rights**: Pod/listening-party metadata does not grant access to bytes.
+- **No New Rights**: Pod metadata does not grant access to bytes.
 - **Network Conditions**: Remote playback quality depends on the serving node and stream limits.
-
-## Integrated Web Player
-
-The Web UI includes a persistent player drawer for local shared/downloaded audio and collection items. Playback uses slskdN's integrated stream endpoint rather than an external media server.
-
-### Starting Playback
-
-1. Open **Collections** and play an item, or use the player empty state to browse collections and shared/downloaded local audio.
-2. The player streams the selected `ContentId` through `/api/v0/streams/{contentId}` with HTTP range support.
-3. Browser Media Session controls are populated with title, artist, and album when metadata is available.
-
-### Player Controls
-
-- **Transport**: play/pause, stop, previous, next, rewind 15 seconds, fast-forward 30 seconds
-- **Drawer**: collapse/expand above the fixed footer
-- **Local mute**: mutes only this browser's audio element without clearing now-playing state
-- **Crossfade**: optional five-second fade between queue items
-
-### Audio Tools
-
-- **Equalizer**: 10-band Web Audio EQ with Flat, Classical, Dance, Metal, Rock, and Vocal presets. Settings persist in browser localStorage.
-- **Spectrum / Oscilloscope**: lightweight canvas analyzer modes for visual feedback without loading MilkDrop.
-- **MilkDrop**: Butterchurn plus experimental native WebGL2/WebGPU backend selection with inline, full-window, and fullscreen modes.
-- **External visualizer launcher**: optional configured-only host-side launcher for MilkDrop3 or a compatible wrapper script. The browser can launch only the configured executable and cannot supply paths or arguments.
-- **MilkDrop3-compatible engine plan**: slskdN is tracking a browser-native WebGL2-first visualizer engine so MilkDrop3-style features can run in-app without a Windows desktop process. See [WebGL MilkDrop3 Port Plan](design/webgl-milkdrop3-port.md).
-- **Document Picture-in-Picture**: opens a tiny always-on-top spectrum window on browsers that support `documentPictureInPicture` (currently Chromium-family browsers).
-- **Karaoke**: center-channel reduction using channel split/invert/merge. Results vary by mix and are intentionally a local playback effect only.
-
-### Lyrics and Scrobbling
-
-- **Synced lyrics**: the lyrics pane queries LRCLIB with the current artist/title and scrolls LRC lines from the audio clock.
-- **ListenBrainz**: paste a ListenBrainz user token in the player to submit `playing_now` updates and completed listens. The token stays in browser localStorage and is not added to daemon configuration.
-
-### Privacy and Network Impact
-
-- EQ, analyzer, MilkDrop, crossfade, karaoke, local mute, and Picture-in-Picture are browser-local.
-- The external visualizer launcher is disabled by default and runs only on the slskdN host when explicitly configured.
-- Lyrics contact LRCLIB only when the lyrics pane is opened for a track with artist/title metadata.
-- ListenBrainz is opt-in and only submits when a token is present.
-- These player features do not browse remote Soulseek peers or add background network scanning.
 
 
 ### Review States
@@ -277,7 +213,6 @@ credentials, contact peers, restart the daemon, or mutate files.
 **System -> Experience** stores browser-local preferences for:
 
 - Search ranking, preferred conditions, duplicate folding, and action previews.
-- Player queue/radio/rating/history/scrobble/visualizer/keyboard behavior.
 - Messages dense mode, pinned restore, unread badges, user filtering, and local
   search posture.
 
@@ -300,7 +235,6 @@ Messages is the unified conversation workspace.
 - Soulseek DMs, joined Soulseek rooms, and pod room channels open as panels.
 - Pod direct channels are hidden from the visible list so they do not duplicate
   Soulseek DMs.
-- Pod room channels can show compact room-scoped Listen Along controls.
 - Permanent delete/leave actions require confirmation.
 - Gold Star Club is a pod/room workflow and is strictly opt-in per daemon.
   `feature.Pods: true` alone is insufficient: the exact environment value
@@ -614,7 +548,6 @@ See [Security Guidelines](SECURITY-GUIDELINES.md) for detailed security configur
 1. **Organize Early**: Create collections as you discover content
 2. **Use Tags**: Tag collections for easy organization
 3. **Share Selectively**: Only share what you want to share
-4. **Backfill Strategically**: Use backfill for entire collections
 
 ### Troubleshooting
 

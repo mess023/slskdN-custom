@@ -179,33 +179,6 @@ const renderBody = (text, searchQuery) =>
     ),
   );
 
-const ListenAlongCard = ({ message }) => {
-  useInterfaceLanguage();
-  const meta = message.meta || {};
-  const action = (meta.action || '').toLowerCase();
-  const glyph = action === 'stop' ? '■' : '▶';
-  const title = meta.title || 'unknown track';
-  const artist = meta.artist;
-  const album = meta.album;
-
-  return (
-    <div className="msg-stream-listenalong">
-      <span className="msg-stream-listenalong-glyph">{glyph}</span>
-      <span className="msg-stream-listenalong-host">{message.sender}</span>
-      <span className="msg-stream-listenalong-action">
-        {action === 'stop' ? <LocalizedText source={"stopped listenalong"} /> : <LocalizedText source={"is playing"} />}
-      </span>
-      <span className="msg-stream-listenalong-title">{title}</span>
-      {artist && (
-        <span className="msg-stream-listenalong-artist">— {artist}</span>
-      )}
-      {album && (
-        <span className="msg-stream-listenalong-album">· {album}</span>
-      )}
-    </div>
-  );
-};
-
 const MessageActions = ({ message, onCopy, onQuote }) => {
   useInterfaceLanguage();
   if (!onCopy && !onQuote) return null;
@@ -254,7 +227,7 @@ const MessageActions = ({ message, onCopy, onQuote }) => {
 const messageMatches = (message, query) => {
   if (!query) return false;
   const needle = query.toLowerCase();
-  return [message.sender, message.body, message.meta?.title, message.meta?.artist]
+  return [message.sender, message.body]
     .filter(Boolean)
     .some((value) => `${value}`.toLowerCase().includes(needle));
 };
@@ -278,22 +251,6 @@ const MessageRow = ({
       rowRef.current?.scrollIntoView?.({ block: 'center' });
     }
   }, [activeMatch]);
-
-  if (message.kind === 'listenalong') {
-    return (
-      <div
-        className="msg-stream-row msg-stream-row-listenalong"
-        data-search-match={matchesSearch ? 'true' : undefined}
-        data-search-active={activeMatch ? 'true' : undefined}
-        data-self={message.isSelf ? 'true' : undefined}
-        ref={rowRef}
-      >
-        <span className="msg-stream-time">{formatTime(message.ts)}</span>
-        <ListenAlongCard message={message} />
-        <MessageActions message={message} onCopy={onCopy} onQuote={onQuote} />
-      </div>
-    );
-  }
 
   if (message.kind === 'me') {
     return (

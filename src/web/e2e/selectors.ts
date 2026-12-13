@@ -113,13 +113,9 @@ systemTabShares: 'system-tab-shares',
 
   groupsNameInput: 'groups-name-input',
 
-  incomingBackfillButton: 'incoming-backfill',
-
   incomingShareOpen: 'incoming-share-open',
   // Recipient
   incomingShareRow: (title: string) => `incoming-share-row-${title}`,
-
-  incomingStreamButton: 'incoming-stream',
 
   // Library/Browse
   libraryContent: 'library-content',
@@ -141,10 +137,6 @@ systemTabShares: 'system-tab-shares',
   shareCreateSubmit: 'share-create-submit',
 
   sharedManifest: 'shared-manifest',
-
-  sharePolicyDownload: 'share-policy-download',
-
-  sharePolicyStream: 'share-policy-stream',
 
   sharesList: 'shares-list',
 

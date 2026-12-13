@@ -33,14 +33,12 @@
     100dvh -
     var(--slskdn-nav-height, 58px) -
     var(--slskdn-footer-height, 43px) -
-    var(--slskdn-player-reserved-height, var(--slskdn-player-height, 248px)) -
     12px
   );
   max-height: calc(
     100dvh -
     var(--slskdn-nav-height, 58px) -
     var(--slskdn-footer-height, 43px) -
-    var(--slskdn-player-reserved-height, var(--slskdn-player-height, 248px)) -
     12px
   );
   min-height: 260px;
@@ -584,16 +582,8 @@ body.msgv2-resizing {
   background: var(--msgv2-bg);
 }
 
-.msgv2-view-with-playback {
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
-}
-
 .msgv2-view-has-action-error {
   grid-template-rows: auto auto minmax(0, 1fr) auto;
-}
-
-.msgv2-view-with-playback.msgv2-view-has-action-error {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 }
 
 .msgv2-action-error {
@@ -808,18 +798,6 @@ body.msgv2-resizing {
 .msgv2-density-pip.is-active {
   background: var(--msgv2-active-bg);
   color: var(--msgv2-fg);
-}
-
-.msgv2-room-playback {
-  border-bottom: 1px solid var(--msgv2-border);
-  padding: 6px 8px;
-}
-
-.msgv2-room-playback .pod-listen-along-compact.ui.segment {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  margin: 0 !important;
 }
 
 .msgv2-stage {
@@ -1346,11 +1324,6 @@ body.msgv2-resizing {
 @media only screen and (max-width: 900px) {
   .msgv2-view {
     grid-column: 1 / -1;
-  }
-
-  .msgv2-room-playback .ui.button {
-    min-height: 44px;
-    min-width: 44px;
   }
 
   .msgv2 {

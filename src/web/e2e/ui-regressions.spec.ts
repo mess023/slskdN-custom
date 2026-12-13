@@ -1842,7 +1842,7 @@ test.describe('UI regression coverage', () => {
     await expect(page.getByTestId('downloads-root')).toBeVisible();
   });
 
-  test('saves supported Experience preferences and applies player visibility at 320px', async ({
+  test('saves supported Experience preferences at 320px', async ({
     page,
     request,
   }) => {
@@ -1859,31 +1859,23 @@ test.describe('UI regression coverage', () => {
 
     await expect(page.getByText('Experience Preferences')).toBeVisible();
     await expect(page).toHaveURL(/\/system\/experience$/);
-    const playerPreference = page.getByRole('checkbox', {
-      name: 'Show browser player preference',
+    const albumCandidatesPreference = page.getByRole('checkbox', {
+      name: 'Show album candidates preference',
     });
-    await expect(playerPreference).toBeChecked();
-    await page.getByText('Show browser player', { exact: true }).click();
-    await expect(playerPreference).not.toBeChecked();
+    await expect(albumCandidatesPreference).toBeChecked();
+    await page.getByText('Show album candidates', { exact: true }).click();
+    await expect(albumCandidatesPreference).not.toBeChecked();
     await page.getByRole('button', { name: 'Save Local Preferences' }).click();
     await expect(
       page.getByText('Experience preferences saved locally in this browser.'),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Show player' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
       .toBe(false);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(page.getByRole('button', { name: 'Show player' })).toBeVisible();
-    await page.getByRole('button', { name: 'Show player' }).click();
-    await expect(page.getByTestId('player-show')).toHaveCount(0);
-
-    await page.goto(`${node.baseUrl}/system/experience`, {
-      waitUntil: 'domcontentloaded',
-    });
     await expect(page.getByRole('checkbox', {
-      name: 'Show browser player preference',
-    })).toBeChecked();
+      name: 'Show album candidates preference',
+    })).not.toBeChecked();
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth))
       .toBe(false);
   });

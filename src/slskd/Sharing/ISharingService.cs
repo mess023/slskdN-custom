@@ -52,11 +52,11 @@ public interface ISharingService
     /// <summary>Creates a share token for the grant. Caller must verify the current user owns the collection.</summary>
     Task<string> CreateTokenAsync(Guid shareGrantId, TimeSpan expiresIn, CancellationToken ct = default);
 
-    /// <summary>Builds the manifest for a share. If tokenForStreamUrl is set, streamUrl includes ?token=; otherwise streamUrl has no token. When using normal auth, currentUserId must have access to the grant.</summary>
+    /// <summary>Builds the manifest for a share. If tokenForStreamUrl is set, the caller authenticated with that share token; otherwise, when using normal auth, currentUserId must have access to the grant.</summary>
     Task<ShareManifestDto?> GetManifestAsync(Guid shareGrantId, string? tokenForStreamUrl, string? currentUserId, CancellationToken ct = default);
 }
 
-/// <summary>Manifest DTO: collection metadata plus ordered items with contentId and optional streamUrl.</summary>
+/// <summary>Manifest DTO: collection metadata plus ordered items with contentId.</summary>
 public sealed class ShareManifestDto
 {
     public string CollectionId { get; set; } = string.Empty;
@@ -77,7 +77,6 @@ public sealed class ShareManifestItemDto
     public string? Title { get; set; }
     public string? Artist { get; set; }
     public string? Album { get; set; }
-    public string? StreamUrl { get; set; }
 }
 
 /// <summary>ShareGroup member information with contact details when available.</summary>

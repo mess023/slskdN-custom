@@ -17,7 +17,6 @@ expect_example relay
 expect_example permissions
 expect_example shares
 expect_example transfers
-expect_example player
 expect_example dht
 expect_example destinations
 expect_example web

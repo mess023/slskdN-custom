@@ -8,7 +8,6 @@ using slskd.Integrations.Lidarr;
 using slskd.Integrations.Scripts;
 using slskd.Integrations.VPN;
 using slskd.Integrations.Webhooks;
-using slskd.ListeningParty;
 
 public static class IntegrationsServiceCollectionExtensions
 {
@@ -24,8 +23,6 @@ public static class IntegrationsServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<LidarrImportService>());
         services.AddSingleton<ScriptService>();
         services.AddSingleton<WebhookService>();
-        services.AddSingleton<NowPlaying.NowPlayingService>();
-        services.AddSingleton<IListeningPartyService, ListeningPartyService>();
 
         return services;
     }

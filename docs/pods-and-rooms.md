@@ -39,9 +39,6 @@ Pod room channels can appear in Messages as room-style conversations. Pod direct
 channels are mesh transport plumbing unless a deliberate mesh-DM product surface
 is built later.
 
-Listen Along controls are room-scoped. They appear for pod room/broadcast
-channels, not direct-message channels.
-
 ## Gold Star Club
 
 Gold Star Club is the early user/governance bootstrap pod and is strictly
@@ -74,6 +71,6 @@ Permanent or irreversible actions should be explicit:
 ## Network Boundaries
 
 Messaging UI changes should not create hidden peer browsing, downloads, file
-mutations, or background searches. Any mesh-wide broadcast, pod-DM transcript
-merge, or global listening-party control should be added as a deliberate product
+mutations, or background searches. Any mesh-wide broadcast or pod-DM transcript
+merge should be added as a deliberate product
 surface instead of falling out of the room/direct-message layout.

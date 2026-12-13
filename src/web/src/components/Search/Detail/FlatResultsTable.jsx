@@ -1,7 +1,9 @@
 import api from '../../../lib/api';
+import { getApiErrorMessage } from '../../../lib/apiErrorMessages';
 import { useInterfaceLanguage } from '../../../lib/interfaceLocale';
 import { formatRegionalNumber, useRegionalLocale } from '../../../lib/regionalFormat';
 import { getLocalStorageItem, setLocalStorageItem } from '../../../lib/storage';
+import { getStreamAction } from '../../../lib/streaming';
 import * as transfers from '../../../lib/transfers';
 import {
   formatAttributes,
@@ -10,9 +12,16 @@ import {
   getDirectoryName,
   getFileName,
 } from '../../../lib/util';
-import { buildDownloadRequestFiles, buildSearchItemActionPath } from '../Response';
+import {
+  buildDownloadRequestFiles,
+  buildSearchItemActionPath,
+  openPeerStream,
+  openSearchItemStream,
+} from '../Response';
+import TooltipButton from '../../Shared/TooltipButton';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { toast } from 'react-toastify';
 import { Button, Checkbox, Icon, Label, Table } from 'semantic-ui-react';
 
 const SORT_STORAGE_KEY = 'slskd-search-flat-sort';
@@ -24,13 +33,12 @@ const asArray = (value) => (Array.isArray(value) ? value : []);
 // One row per file, across every response. Keeps a reference to the response so
 // downloads can be grouped per peer again.
 export const flattenResponses = (responses) =>
-  asArray(responses).flatMap((response, responseIndex) => {
-    const toRow = (file, fileIndex, locked) => {
+  asArray(responses).flatMap((response) => {
+    const toRow = (file, locked) => {
       const lossless = Boolean(file.sampleRate) && Boolean(file.bitDepth);
       return {
         directory: getDirectoryName(file.filename),
         file,
-        fileIndex,
         free: response.hasFreeUploadSlot ? -1 : (response.queueLength ?? 0),
         key: `${response.username}\u0000${file.filename}`,
         locked,
@@ -40,7 +48,6 @@ export const flattenResponses = (responses) =>
           ? 100_000 + file.bitDepth * 1_000 + file.sampleRate / 1_000
           : (file.bitRate ?? 0),
         response,
-        responseIndex,
         size: file.size ?? 0,
         speed: response.uploadSpeed ?? 0,
         username: response.username,
@@ -48,8 +55,8 @@ export const flattenResponses = (responses) =>
     };
 
     return [
-      ...asArray(response.files).map((file, index) => toRow(file, index, false)),
-      ...asArray(response.lockedFiles).map((file, index) => toRow(file, index, true)),
+      ...asArray(response.files).map((file) => toRow(file, false)),
+      ...asArray(response.lockedFiles).map((file) => toRow(file, true)),
     ];
   });
 
@@ -154,6 +161,9 @@ const FlatResultsTable = ({ destination, disabled, rows, searchId, searchText })
   const selectedRows = [...selected].map((key) => rowByKey.get(key)).filter(Boolean);
   const selectedSize = selectedRows.reduce((total, row) => total + row.size, 0);
   const allSelected = sortedRows.length > 0 && sortedRows.every((row) => selected.has(row.key));
+  // Stream previews the first unlocked row in selection order.
+  const streamRow = selectedRows.find((row) => !row.locked);
+  const stream = getStreamAction(streamRow?.response, streamRow?.file);
 
   const changeSort = (column) => {
     const next = sort.column === column
@@ -184,17 +194,20 @@ const FlatResultsTable = ({ destination, disabled, rows, searchId, searchText })
 
   const downloadSelected = async () => {
     setDownload({ status: 'inProgress' });
+    let skippedLocked = 0;
     try {
       const perUser = Map.groupBy(selectedRows, (row) => row.username);
       await Promise.all([...perUser.values()].map((userRows) => {
-        const { response, responseIndex, username } = userRows[0];
+        const { response, username } = userRows[0];
         if (asArray(response.sourceProviders).length > 0 && searchId) {
-          return Promise.all(userRows.map((row) => api.post(buildSearchItemActionPath(
-            searchId,
-            `${responseIndex}:${row.fileIndex}`,
-            'download',
-            destination,
-          ))));
+          // Identified by username + full remote filename, so sorting or filtering cannot pick another file.
+          // Locked files are never downloaded through the action endpoint (the server refuses them).
+          const unlockedRows = userRows.filter((row) => !row.locked);
+          skippedLocked += userRows.length - unlockedRows.length;
+          return Promise.all(unlockedRows.map((row) => api.post(
+            buildSearchItemActionPath(searchId, 'key', 'download', destination),
+            { filename: row.file.filename, username: row.username },
+          )));
         }
 
         return transfers.download({
@@ -203,6 +216,12 @@ const FlatResultsTable = ({ destination, disabled, rows, searchId, searchText })
           username,
         });
       }));
+      const lockedMessage = t('Locked files cannot be downloaded ({count} skipped)', { count: number(skippedLocked) });
+      if (skippedLocked === selectedRows.length) {
+        setDownload({ error: lockedMessage, status: 'error' });
+        return;
+      }
+      if (skippedLocked > 0) toast.warning(lockedMessage);
       setDownload({ status: 'complete' });
     } catch (error) {
       const detail = error.response?.data;
@@ -210,6 +229,18 @@ const FlatResultsTable = ({ destination, disabled, rows, searchId, searchText })
         error: typeof detail === 'string' && detail ? detail : error.message,
         status: 'error',
       });
+    }
+  };
+
+  const streamSelected = async () => {
+    try {
+      if (stream.fromSearch) {
+        await openSearchItemStream(searchId, { filename: streamRow.file.filename, username: streamRow.username });
+      } else {
+        await openPeerStream(streamRow.username, streamRow.file);
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, { t }, stream.fromSearch ? 'Stream failed' : 'Stream preview failed'));
     }
   };
 
@@ -231,6 +262,16 @@ const FlatResultsTable = ({ destination, disabled, rows, searchId, searchText })
           content={t('Download')}
           onClick={downloadSelected}
           primary
+        />
+        <TooltipButton
+          basic
+          color="blue"
+          content="Stream"
+          disabled={disabled || !streamRow || download.status === 'inProgress'}
+          icon="play"
+          onClick={streamSelected}
+          parameters={stream.fromSearch ? { availability: t(stream.availability) } : {}}
+          tooltip={stream.tooltip}
         />
         {download.status === 'complete' && <Icon color="green" name="checkmark" size="large" />}
         {download.status === 'error' && (

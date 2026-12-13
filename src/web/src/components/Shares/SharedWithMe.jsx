@@ -3,12 +3,10 @@ import { interfaceText, interfaceTextProps } from "../../lib/interfaceLocale";
 import { getApiErrorMessage } from '../../lib/apiErrorMessages';
 import * as collectionsAPI from '../../lib/collections';
 import * as identityAPI from '../../lib/identity';
-import { createRemoteShareStreamUrl } from '../../lib/streaming';
 import ErrorSegment from '../Shared/ErrorSegment';
 import LoaderSegment from '../Shared/LoaderSegment';
 import TooltipButton from '../Shared/TooltipButton';
 import React, { Component } from 'react';
-import { toast } from 'react-toastify';
 import {
   Container,
   Header,
@@ -24,26 +22,14 @@ import {
 const Button = TooltipButton;
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
-const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const SHARE_PAGE_SIZE = 100;
 const MANIFEST_ITEM_PAGE_SIZE = 100;
 
 const getErrorMessage = (error, fallback) =>
   getApiErrorMessage(error, { t: interfaceText }, fallback);
 
-const normalizeBackfillResult = (data) =>
-  isObject(data)
-    ? {
-        enqueued: Number.isFinite(Number(data.enqueued)) ? Number(data.enqueued) : 0,
-        failed: Number.isFinite(Number(data.failed)) ? Number(data.failed) : 0,
-        message: typeof data.message === 'string' ? data.message : '',
-      }
-    : { enqueued: 0, failed: 0, message: '' };
-
 export default class SharedWithMe extends Component {
   state = {
-    backfilling: false,
-    backfillResult: null,
     contacts: [],
     error: null,
     loading: true,
@@ -55,7 +41,6 @@ export default class SharedWithMe extends Component {
     sharePage: 1,
     selectedShare: null,
     shares: [],
-    streamError: null,
   };
 
   manifestRequestId = 0;
@@ -201,74 +186,11 @@ export default class SharedWithMe extends Component {
   closeManifest = () => {
     this.manifestRequestId += 1;
     this.setState({
-      backfillResult: null,
       manifest: null,
       manifestError: null,
       manifestModalOpen: false,
       selectedShare: null,
-      streamError: null,
     });
-  };
-
-  handleStreamItem = async (item) => {
-    const popup = window.open('about:blank', '_blank');
-    if (!popup) {
-      this.setState({
-        streamError: interfaceText('Allow pop-ups for this site to open the secure stream.'),
-      });
-      return;
-    }
-
-    popup.opener = null;
-    try {
-      this.setState({ streamError: null });
-      const streamUrl = await createRemoteShareStreamUrl(
-        item.streamUrl,
-        item.contentId,
-        this.state.selectedShare?.shareToken,
-      );
-      if (!popup.closed) {
-        popup.location.replace(streamUrl);
-      }
-    } catch (error) {
-      if (!popup.closed) popup.close();
-      this.setState({
-        streamError: error instanceof TypeError
-          ? interfaceText('Could not reach the share owner to prepare a secure stream. The owner may be offline or its CORS settings may not allow this app.')
-          : getErrorMessage(error, 'Could not prepare a secure stream.'),
-      });
-    }
-  };
-
-  handleBackfill = async () => {
-    const { selectedShare } = this.state;
-    if (!selectedShare) return;
-
-    try {
-      this.setState({ backfilling: true, backfillResult: null, error: null });
-      const result = await collectionsAPI.backfillShare(selectedShare.id);
-      const backfillResult = normalizeBackfillResult(result.data);
-      this.setState({
-        backfilling: false,
-        backfillResult,
-      });
-
-      if (backfillResult.failed === 0) {
-        toast.success(backfillResult.message || interfaceText('Backfill started successfully'));
-      } else {
-        toast.warning(
-          backfillResult.message || interfaceText('Backfill started with some failures'),
-        );
-      }
-    } catch (error) {
-      const errorMessage = getErrorMessage(error, 'Failed to start backfill');
-      this.setState({
-        backfilling: false,
-        backfillResult: null,
-        error: errorMessage,
-      });
-      toast.error(errorMessage);
-    }
   };
 
   render() {
@@ -291,11 +213,6 @@ export default class SharedWithMe extends Component {
     const sharePageStart = shares.length === 0 ? 0 : shareStart + 1;
     const sharePageEnd = Math.min(shareStart + SHARE_PAGE_SIZE, shares.length);
     const manifestItems = asArray(manifest?.items);
-    const incomingStreamUnavailable = Boolean(
-      selectedShare?.allowStream &&
-      manifestItems.length > 0 &&
-      manifestItems.every((item) => !item?.streamUrl),
-    );
     const manifestItemPages = Math.max(
       1,
       Math.ceil(manifestItems.length / MANIFEST_ITEM_PAGE_SIZE),
@@ -392,10 +309,6 @@ export default class SharedWithMe extends Component {
                         : share.collection.type}
                     </Table.Cell>
                     <Table.Cell>
-                      {share.allowStream && <Label color="green"><LocalizedText source={"Stream"} /></Label>}
-                      {share.allowDownload && (
-                        <Label color="blue"><LocalizedText source={"Download"} /></Label>
-                      )}
                       {share.allowReshare && <Label><LocalizedText source={"Reshare"} /></Label>}
                     </Table.Cell>
                     <Table.Cell>
@@ -485,19 +398,6 @@ export default class SharedWithMe extends Component {
               <LoaderSegment />
             ) : manifest ? (
               <div data-testid="shared-manifest">
-                {this.state.streamError && (
-                  <Message
-                    data-testid="incoming-stream-error"
-                    negative
-                    role="alert"
-                  >
-                    {this.state.streamError}
-                  </Message>
-                )}
-                {incomingStreamUnavailable && (
-                  <Message info data-testid="incoming-stream-unavailable">
-                    <LocalizedText source={"The share owner has not published a peer-reachable endpoint. Ask the owner to configure sharing.externalEndpoint before streaming items."} /></Message>
-                )}
                 {manifest.description && (
                   <p style={{ marginBottom: '1em' }}>{manifest.description}</p>
                 )}
@@ -507,7 +407,6 @@ export default class SharedWithMe extends Component {
                       <Table.Row>
                         <Table.HeaderCell><LocalizedText source={"Content ID"} /></Table.HeaderCell>
                         <Table.HeaderCell><LocalizedText source={"Media Kind"} /></Table.HeaderCell>
-                        <Table.HeaderCell><LocalizedText source={"Actions"} /></Table.HeaderCell>
                       </Table.Row>
                     </Table.Header>
                     <Table.Body>
@@ -533,19 +432,6 @@ export default class SharedWithMe extends Component {
                             </Table.Cell>
                             <Table.Cell>
                               {item.mediaKind || interfaceText('Unknown')}
-                            </Table.Cell>
-                            <Table.Cell>
-                              {item.streamUrl && (
-                                <Button
-                                  data-testid={`incoming-stream-${sha256Prefix}`}
-                                  onClick={() => this.handleStreamItem(item)}
-                                  primary
-                                  size="small"
-                                  tooltip="Exchange the share credential for a short-lived ticket, then open this item without exposing the reusable share token in the URL."
-                                >
-                                  <Icon name="play" />
-                                  <LocalizedText source={"Stream"} /></Button>
-                              )}
                             </Table.Cell>
                           </Table.Row>
                         );
@@ -596,25 +482,6 @@ export default class SharedWithMe extends Component {
             )}
           </Modal.Content>
           <Modal.Actions>
-            {selectedShare?.allowDownload && (
-              <Button
-                data-testid="incoming-backfill"
-                disabled={this.state.backfilling}
-                loading={this.state.backfilling}
-                onClick={this.handleBackfill}
-                primary
-                tooltip="Download every item in this shared collection when its grant permits downloads."
-              >
-                <Icon name="download" />
-                <LocalizedText source={"Backfill All"} /></Button>
-            )}
-            {this.state.backfillResult && (
-              <span
-                style={{ color: '#666', fontSize: '0.9em', marginRight: '1em' }}
-              >
-                {this.state.backfillResult.enqueued} <LocalizedText source={"enqueued,"} />{' '}
-                {this.state.backfillResult.failed} <LocalizedText source={"failed"} /></span>
-            )}
             <Button
               onClick={this.closeManifest}
               tooltip="Close the collection contents and return to incoming shares."

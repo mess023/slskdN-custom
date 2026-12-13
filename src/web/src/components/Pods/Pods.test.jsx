@@ -16,10 +16,6 @@ vi.mock('../../lib/pods', () => ({
   sendMessage: vi.fn(),
 }));
 
-vi.mock('../Player/PodListenAlongPanel', () => ({
-  default: () => <div>Listen Along</div>,
-}));
-
 vi.mock('./PortForwarding', () => ({
   default: () => <div>Port Forwarding</div>,
 }));

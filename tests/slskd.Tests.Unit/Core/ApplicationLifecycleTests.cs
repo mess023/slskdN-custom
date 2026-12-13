@@ -964,7 +964,6 @@ public class ApplicationLifecycleTests
             eventService,
             Mock.Of<IServiceProvider>(),
             Mock.Of<IServiceScopeFactory>(),
-            Mock.Of<slskd.NowPlaying.NowPlayingService>(),
             trafficAccounting?.Object ?? Mock.Of<slskd.Transfers.MultiSource.Metrics.ITrafficAccountingService>());
     }
 

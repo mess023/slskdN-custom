@@ -19,9 +19,7 @@ These areas may have code, UI, config, or partial wiring, but must remain opt-in
 - Auto-replace / transfer rescue.
 - Wishlist and background search.
 - Advanced search filters and smart ranking.
-- Now Playing / scrobble integrations.
-- Integrated player and local streaming.
-- Listening parties.
+- Local streaming.
 - Prometheus metrics dashboard.
 - Soulseek native discovery.
 - Type-1 obfuscation.

@@ -1,5 +1,6 @@
 import FlatResultsTable, { flattenResponses, sortRows } from './FlatResultsTable';
 import api from '../../../lib/api';
+import { createPeerStreamTicket } from '../../../lib/streaming';
 import * as transfers from '../../../lib/transfers';
 import { formatAttributes, formatSeconds } from '../../../lib/util';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -8,6 +9,10 @@ import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('../../../lib/api', () => ({ default: { post: vi.fn(async () => ({})) } }));
 vi.mock('../../../lib/transfers', () => ({ download: vi.fn(async () => ({})) }));
+vi.mock('../../../lib/streaming', async (importOriginal) => ({
+  ...(await importOriginal()),
+  createPeerStreamTicket: vi.fn(),
+}));
 
 const responses = [
   {
@@ -119,9 +124,150 @@ describe('FlatResultsTable', () => {
     fireEvent.click(screen.getByLabelText('Select all files'));
     fireEvent.click(screen.getByRole('button', { name: 'Download selected files' }));
 
-    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-    expect(api.post).toHaveBeenCalledWith('/searches/search-1/items/0%3A0/download?destination=%2Fdownloads');
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post).toHaveBeenCalledWith(
+      '/searches/search-1/items/key/download?destination=%2Fdownloads',
+      { filename: '/share/medium.mp3', username: 'bob' },
+    );
+    expect(api.post).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ filename: '/share/locked.mp3' }));
     expect(transfers.download).not.toHaveBeenCalled();
+  });
+
+  // The client reorders responses (SearchDetail sort/filter) and rows (column sort), so a row's position
+  // says nothing about the server's order. The request must carry the file's username + full filename.
+  const serverOrder = [
+    {
+      files: [
+        { contentId: 'content-a1', filename: '/pod/dave/first.flac', size: 10 },
+        { contentId: 'content-a2', filename: '/pod/dave/second.flac', size: 20 },
+      ],
+      lockedFiles: [],
+      primarySource: 'pod',
+      sourceProviders: ['pod'],
+      username: 'dave',
+    },
+    {
+      files: [
+        { contentId: 'content-b1', filename: '/mesh/erin/one.flac', size: 30 },
+        { contentId: 'content-b2', filename: '/mesh/erin/two.flac', size: 5 },
+      ],
+      lockedFiles: [{ filename: '/mesh/erin/locked.flac', size: 1 }],
+      primarySource: 'mesh',
+      sourceProviders: ['mesh'],
+      username: 'erin',
+    },
+  ];
+  const clientOrder = () => flattenResponses([serverOrder[1], serverOrder[0]]);
+
+  it('streams the selected pod/mesh file by its key after sorting', async () => {
+    api.post.mockResolvedValueOnce({ data: { stream_url: 'https://node.example/mesh-streams/ticket-3' } });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      renderTable({ rows: clientOrder() });
+      fireEvent.click(screen.getByRole('columnheader', { name: 'Size' }));
+      expect(fileNames()).toEqual(['locked.flac', 'two.flac', 'first.flac', 'second.flac', 'one.flac']);
+
+      fireEvent.click(screen.getByLabelText('Select /pod/dave/second.flac'));
+      fireEvent.click(screen.getByRole('button', { name: 'Stream' }));
+
+      await waitFor(() => expect(open).toHaveBeenCalledWith('https://node.example/mesh-streams/ticket-3', '_blank', 'noopener'));
+      expect(api.post).toHaveBeenCalledTimes(1);
+      expect(api.post).toHaveBeenCalledWith(
+        '/searches/search-1/items/key/stream',
+        { filename: '/pod/dave/second.flac', username: 'dave' },
+      );
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('downloads bridged files by their key after sorting and skips locked files', async () => {
+    renderTable({ rows: clientOrder() });
+    fireEvent.click(screen.getByRole('columnheader', { name: 'File' }));
+    expect(fileNames()).toEqual(['first.flac', 'locked.flac', 'one.flac', 'second.flac', 'two.flac']);
+
+    fireEvent.click(screen.getByLabelText('Select /mesh/erin/two.flac'));
+    fireEvent.click(screen.getByLabelText('Select /mesh/erin/locked.flac'));
+    fireEvent.click(screen.getByLabelText('Select /pod/dave/first.flac'));
+    fireEvent.click(screen.getByRole('button', { name: 'Download selected files' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post).toHaveBeenCalledWith(
+      '/searches/search-1/items/key/download?destination=%2Fdownloads',
+      { filename: '/mesh/erin/two.flac', username: 'erin' },
+    );
+    expect(api.post).toHaveBeenCalledWith(
+      '/searches/search-1/items/key/download?destination=%2Fdownloads',
+      { filename: '/pod/dave/first.flac', username: 'dave' },
+    );
+    expect(transfers.download).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bridged selection of only locked files without sending a request', async () => {
+    renderTable({ rows: clientOrder() });
+    fireEvent.click(screen.getByLabelText('Select /mesh/erin/locked.flac'));
+    fireEvent.click(screen.getByRole('button', { name: 'Download selected files' }));
+
+    expect(await screen.findByText(/Locked files cannot be downloaded \(1 skipped\)/)).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(transfers.download).not.toHaveBeenCalled();
+  });
+
+  it('streams the selected file from its peer in a new tab', async () => {
+    createPeerStreamTicket.mockResolvedValue({ streamUrl: 'https://peer.example/api/v0/peer-streams/ticket-1' });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      renderTable();
+      expect(screen.getByRole('button', { name: 'Stream' })).toBeDisabled();
+
+      fireEvent.click(screen.getByLabelText('Select /share/medium.mp3'));
+      const stream = screen.getByRole('button', { name: 'Stream' });
+      expect(stream).toBeEnabled();
+      fireEvent.click(stream);
+
+      await waitFor(() => expect(open).toHaveBeenCalledWith(
+        'https://peer.example/api/v0/peer-streams/ticket-1',
+        '_blank',
+        'noopener',
+      ));
+      expect(createPeerStreamTicket).toHaveBeenCalledWith({ filename: '/share/medium.mp3', size: 200, username: 'bob' });
+      expect(api.post).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('disables Stream for a locked file', () => {
+    renderTable();
+    fireEvent.click(screen.getByLabelText('Select /share/locked.mp3'));
+    expect(screen.getByRole('button', { name: 'Stream' })).toBeDisabled();
+  });
+
+  it('streams a pod result through the search item stream endpoint', async () => {
+    const pod = [{
+      files: [{ contentId: 'content-1', filename: '/pod/track.flac', size: 10 }],
+      lockedFiles: [],
+      primarySource: 'pod',
+      sourceProviders: ['pod'],
+      username: 'carol',
+    }];
+    api.post.mockResolvedValueOnce({ data: { stream_url: 'https://node.example/mesh-streams/ticket-2' } });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      renderTable({ rows: flattenResponses(pod) });
+      fireEvent.click(screen.getByLabelText('Select /pod/track.flac'));
+      fireEvent.click(screen.getByRole('button', { name: 'Stream' }));
+
+      await waitFor(() => expect(open).toHaveBeenCalledWith(
+        'https://node.example/mesh-streams/ticket-2',
+        '_blank',
+        'noopener',
+      ));
+      expect(api.post).toHaveBeenCalledWith('/searches/search-1/items/key/stream', { filename: '/pod/track.flac', username: 'carol' });
+      expect(createPeerStreamTicket).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it('selects a range with shift-click', () => {

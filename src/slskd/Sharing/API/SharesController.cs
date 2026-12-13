@@ -6,11 +6,7 @@ namespace slskd.Sharing.API;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +18,6 @@ using Microsoft.Extensions.Options;
 using slskd.Common.Security;
 using slskd.Core.Security;
 using slskd.Sharing;
-using slskd.Transfers.Downloads;
 using Soulseek;
 
 /// <summary>Share-grant CRUD, token, and manifest. "Shares" = grants of a collection to a user/group. Requires Feature.CollectionsSharing (or Streaming for manifest with token).</summary>
@@ -34,29 +29,22 @@ using Soulseek;
 [Consumes("application/json")]
 public class SharesController : ControllerBase
 {
-    private const long MaxBackfillHttpDownloadBytes = 512L * 1024L * 1024L;
     private static readonly TimeSpan MaxShareTokenLifetime = TimeSpan.FromDays(30);
 
     private readonly ISharingService _sharing;
     private readonly IShareTokenService _tokens;
     private readonly ILogger<SharesController> _log;
     private readonly IOptionsMonitor<slskd.Options> _options;
-    private readonly IHttpClientFactory _httpClientFactory;
     private readonly ISoulseekClient? _soulseekClient;
-    private readonly slskd.Shares.IShareService? _shareService;
-    private readonly slskd.Transfers.Downloads.IDownloadService? _downloadService;
     private readonly ShareGrantAnnouncementService? _announcementService;
 
-    public SharesController(ISharingService sharing, IShareTokenService tokens, ILogger<SharesController> log, IOptionsMonitor<slskd.Options> options, IHttpClientFactory httpClientFactory, ISoulseekClient? soulseekClient = null, slskd.Shares.IShareService? shareService = null, slskd.Transfers.Downloads.IDownloadService? downloadService = null, ShareGrantAnnouncementService? announcementService = null)
+    public SharesController(ISharingService sharing, IShareTokenService tokens, ILogger<SharesController> log, IOptionsMonitor<slskd.Options> options, ISoulseekClient? soulseekClient = null, ShareGrantAnnouncementService? announcementService = null)
     {
         _sharing = sharing;
         _tokens = tokens;
         _log = log;
         _options = options;
-        _httpClientFactory = httpClientFactory;
         _soulseekClient = soulseekClient;
-        _shareService = shareService;
-        _downloadService = downloadService;
         _announcementService = announcementService;
     }
 
@@ -207,7 +195,7 @@ public class SharesController : ControllerBase
 
         if (ownerEndpoint == null)
         {
-            _log.LogWarning("[ShareGrantAnnounce] Sharing.ExternalEndpoint is not configured; recipients will not be able to stream this share over HTTP");
+            _log.LogWarning("[ShareGrantAnnounce] Sharing.ExternalEndpoint is not configured; the share announcement will not include an owner endpoint");
         }
 
         foreach (var recipient in recipients)
@@ -357,7 +345,7 @@ public class SharesController : ControllerBase
         }
     }
 
-    /// <summary>Get manifest. Auth: normal (requires Authorize) or ?token= or Authorization: Bearer. If AllowStream=false, streamUrl is omitted.</summary>
+    /// <summary>Get manifest. Auth: normal (requires Authorize) or ?token= or Authorization: Bearer.</summary>
     [HttpGet("{id}/manifest")]
     [ProducesResponseType(typeof(ShareManifestDto), 200)]
     [ProducesResponseType(401)]
@@ -418,414 +406,6 @@ public class SharesController : ControllerBase
         if (m2 == null) return NotFound();
         return Ok(m2);
     }
-
-    /// <summary>
-    /// Backfill (download) all items from a shared collection. Requires AllowDownload policy.
-    /// Supports both HTTP downloads (for cross-node shares, no Soulseek required) and Soulseek downloads (if owner is a Soulseek user).
-    /// </summary>
-    [HttpPost("{id}/backfill")]
-    [Authorize(Policy = AuthPolicy.Any, Roles = AuthRole.ReadWriteOrAdministrator)]
-    [ProducesResponseType(typeof(BackfillResponse), 200)]
-    [ProducesResponseType(403)]
-    [ProducesResponseType(404)]
-    public async Task<IActionResult> Backfill([FromRoute] Guid id, CancellationToken ct)
-    {
-        if (!CollectionsEnabled) return NotFound();
-
-        var currentUserId = GetCurrentUserId();
-        if (currentUserId is null) return Forbid();
-
-        var grant = await _sharing.GetAccessibleShareGrantAsync(id, currentUserId, ct).ConfigureAwait(false);
-        if (grant == null) return NotFound();
-
-        // Check AllowDownload policy
-        if (!grant.AllowDownload)
-            return StatusCode(403, "Download not allowed for this share");
-
-        // Get the collection and manifest
-        var collection = await _sharing.GetCollectionAsync(grant.CollectionId, ct).ConfigureAwait(false);
-        if (collection == null) return NotFound();
-
-        var manifest = await _sharing.GetManifestAsync(id, grant.ShareToken, currentUserId, ct).ConfigureAwait(false);
-        if (manifest == null || manifest.Items == null || manifest.Items.Count == 0)
-            return Ok(new BackfillResponse { Enqueued = 0, Failed = 0, Message = "No items to backfill" });
-
-        var enqueued = 0;
-        var failed = 0;
-        var errors = new List<string>();
-
-        // Determine download method: HTTP (cross-node) or Soulseek (same network)
-        var ownerEndpoint = grant.OwnerEndpoint;
-        var ownerUsername = collection.OwnerUserId;
-        var useHttpDownload = !string.IsNullOrWhiteSpace(ownerEndpoint) && !string.IsNullOrWhiteSpace(grant.ShareToken);
-
-        if (useHttpDownload)
-        {
-            // HTTP download from owner's endpoint (cross-node, no Soulseek required)
-            _log.LogInformation("[Backfill] Using HTTP download from {OwnerEndpoint} for {Count} items", ownerEndpoint, manifest.Items.Count);
-
-            var downloadsDir = _options.CurrentValue.Directories.Downloads;
-            if (string.IsNullOrWhiteSpace(downloadsDir) || !System.IO.Directory.Exists(downloadsDir))
-            {
-                return StatusCode(500, "Downloads directory not configured or does not exist");
-            }
-
-            using var publicHttpClient = _httpClientFactory.CreateClient(OutboundUriGuard.NoRedirectHttpClientName);
-            publicHttpClient.Timeout = TimeSpan.FromMinutes(30);
-            using var trustedPrivateHttpClient = _httpClientFactory.CreateClient(OutboundUriGuard.LocalNoRedirectHttpClientName);
-            trustedPrivateHttpClient.Timeout = TimeSpan.FromMinutes(30);
-            var trustedPrivateOwnerOrigins = _options.CurrentValue.Sharing.TrustedPrivateOwnerOrigins;
-
-            foreach (var item in manifest.Items)
-            {
-                ct.ThrowIfCancellationRequested();
-
-                if (string.IsNullOrWhiteSpace(item.ContentId) || string.IsNullOrWhiteSpace(item.StreamUrl))
-                {
-                    failed++;
-                    errors.Add($"Item missing ContentId or StreamUrl");
-                    continue;
-                }
-
-                string? stagingPath = null;
-                try
-                {
-                    if (!TryBuildBackfillUri(item.StreamUrl, ownerEndpoint, out var streamUri))
-                    {
-                        failed++;
-                        errors.Add($"Invalid download URL for {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}...");
-                        continue;
-                    }
-
-                    var (safe, reason) = await OutboundUriGuard.CheckAsync(streamUri, ct).ConfigureAwait(false);
-                    var trustedPrivateOrigin = !safe && IsTrustedPrivateOwnerOrigin(ownerEndpoint, streamUri, trustedPrivateOwnerOrigins);
-                    if (!safe && !trustedPrivateOrigin)
-                    {
-                        _log.LogWarning("[Backfill] Blocked unsafe stream URL for {ContentId} from {Host}: {Reason}", item.ContentId, streamUri.Host, reason);
-                        failed++;
-                        errors.Add($"Blocked unsafe download URL for {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}...");
-                        continue;
-                    }
-
-                    _log.LogDebug("[Backfill] Downloading {ContentId} from {Endpoint}", item.ContentId, DescribeBackfillUri(streamUri));
-
-                    // Download file
-                    using var request = new HttpRequestMessage(HttpMethod.Get, streamUri);
-                    if (!string.IsNullOrWhiteSpace(grant.ShareToken))
-                    {
-                        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", grant.ShareToken);
-                    }
-
-                    var httpClient = trustedPrivateOrigin ? trustedPrivateHttpClient : publicHttpClient;
-                    using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                    if (IsRedirect(response.StatusCode))
-                    {
-                        throw new InvalidOperationException("Redirects are not allowed for share backfill downloads.");
-                    }
-
-                    response.EnsureSuccessStatusCode();
-                    if (response.Content.Headers.ContentLength > MaxBackfillHttpDownloadBytes)
-                    {
-                        throw new InvalidOperationException("Share backfill download exceeds the maximum allowed size.");
-                    }
-
-                    // Preserve the owner's real extension when present. MediaKind alone does not identify
-                    // the codec, so use .bin rather than falsely labeling arbitrary audio as MP3.
-                    var safeFilename = string.IsNullOrWhiteSpace(item.FileName)
-                        ? $"{PathGuard.SanitizeFilename(item.ContentId)}.bin"
-                        : PathGuard.SanitizeFilename(item.FileName);
-                    var filename = string.IsNullOrWhiteSpace(Path.GetExtension(safeFilename))
-                        ? $"{safeFilename}.bin"
-                        : safeFilename;
-
-                    // Skip paths already occupied by files or links, then open the selected path without following links.
-                    var nameWithoutExtension = Path.GetFileNameWithoutExtension(filename);
-                    var extension = Path.GetExtension(filename);
-                    var counter = 0;
-                    string filePath;
-                    while (true)
-                    {
-                        var candidateFilename = counter == 0 ? filename : $"{nameWithoutExtension}_{counter}{extension}";
-                        counter++;
-
-                        var candidatePath = PathGuard.NormalizeAndValidate(candidateFilename, downloadsDir);
-                        if (candidatePath == null || System.IO.File.Exists(candidatePath))
-                        {
-                            continue;
-                        }
-
-                        filePath = candidatePath;
-                        break;
-                    }
-
-                    // Save to a private staging path until content-safety policy accepts the bytes.
-                    stagingPath = ContentSafety.CreateStagingPath(filePath, downloadsDir);
-                    System.IO.FileStream? fileStream = null;
-                    try
-                    {
-#pragma warning disable CA2000 // The stream is disposed in finally and before failed-file cleanup.
-                        fileStream = SecureFileWriter.Open(stagingPath, downloadsDir);
-#pragma warning restore CA2000
-                        await CopyContentToFileWithLimitAsync(response.Content, fileStream, MaxBackfillHttpDownloadBytes, ct).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        fileStream?.Dispose();
-                        fileStream = null;
-                        TryDeletePartialBackfillFile(stagingPath, downloadsDir);
-                        throw;
-                    }
-                    finally
-                    {
-                        fileStream?.Dispose();
-                    }
-
-                    var contentSafetyDisposition = await ContentSafety.InspectAndApplyPolicyAsync(
-                        stagingPath,
-                        downloadsDir,
-                        downloadsDir,
-                        _options.CurrentValue.Security,
-                        ct,
-                        _log,
-                        Path.GetFileName(filePath)).ConfigureAwait(false);
-                    if (contentSafetyDisposition.Rejected)
-                    {
-                        failed++;
-                        errors.Add($"Content safety rejected {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}...");
-                        continue;
-                    }
-
-                    try
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        ContentSafety.PublishStagedFile(stagingPath, filePath, downloadsDir);
-                    }
-                    catch
-                    {
-                        TryDeletePartialBackfillFile(stagingPath, downloadsDir);
-                        throw;
-                    }
-
-                    enqueued++;
-                    _log.LogInformation("[Backfill] Downloaded {ContentId} to {Path}", item.ContentId, filePath);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    if (stagingPath != null)
-                    {
-                        TryDeletePartialBackfillFile(stagingPath, downloadsDir);
-                    }
-
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    if (stagingPath != null)
-                    {
-                        TryDeletePartialBackfillFile(stagingPath, downloadsDir);
-                    }
-
-                    _log.LogWarning(ex, "[Backfill] Failed to download {ContentId}", item.ContentId);
-                    failed++;
-                    errors.Add($"Failed to download {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}...");
-                }
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(ownerUsername) && _downloadService != null)
-        {
-            // Soulseek download (same network, owner is a Soulseek user)
-            _log.LogInformation("[Backfill] Using Soulseek download from {Owner} for {Count} items", ownerUsername, manifest.Items.Count);
-
-            if (_shareService == null)
-                return StatusCode(503, "Share service not available");
-
-            // Resolve each ContentId to filename and enqueue download
-            var repo = _shareService.GetLocalRepository();
-            var filesToDownload = new List<(string Filename, long Size)>();
-
-            foreach (var item in manifest.Items)
-            {
-                if (string.IsNullOrWhiteSpace(item.ContentId))
-                {
-                    failed++;
-                    errors.Add($"Item has no ContentId");
-                    continue;
-                }
-
-                try
-                {
-                    // Try to resolve ContentId to masked filename (what the owner is sharing)
-                    var contentItem = repo.FindContentItem(item.ContentId);
-                    if (contentItem == null)
-                    {
-                        _log.LogDebug("[Backfill] ContentId {ContentId} not found locally, skipping", item.ContentId);
-                        failed++;
-                        errors.Add($"ContentId {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}... not found locally");
-                        continue;
-                    }
-
-                    var fileInfo = repo.FindFileInfo(contentItem.Value.MaskedFilename);
-                    if (string.IsNullOrEmpty(fileInfo.Filename) || fileInfo.Size <= 0)
-                    {
-                        failed++;
-                        errors.Add($"Could not resolve filename for ContentId {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}...");
-                        continue;
-                    }
-
-                    // Use masked filename (remote path) for download
-                    filesToDownload.Add((contentItem.Value.MaskedFilename, fileInfo.Size));
-                }
-                catch (Exception ex)
-                {
-                    _log.LogWarning(ex, "[Backfill] Failed to resolve ContentId {ContentId}", item.ContentId);
-                    failed++;
-                    errors.Add($"Error resolving {item.ContentId.Substring(0, Math.Min(16, item.ContentId.Length))}...");
-                }
-            }
-
-            // Enqueue all downloads in one batch
-            if (filesToDownload.Count > 0)
-            {
-                try
-                {
-                    var (enqueuedTransfers, failedFiles) = await _downloadService.EnqueueAsync(ownerUsername, filesToDownload, ct).ConfigureAwait(false);
-                    enqueued = enqueuedTransfers.Count;
-                    failed += failedFiles.Count;
-                    if (failedFiles.Count > 0)
-                    {
-                        errors.AddRange(failedFiles);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _log.LogError(ex, "[Backfill] Failed to enqueue downloads from {Owner}", ownerUsername);
-                    return StatusCode(500, "Failed to enqueue downloads");
-                }
-            }
-        }
-        else
-        {
-            return BadRequest("Cannot backfill: owner endpoint and token not available for HTTP download, and owner username or download service not available for Soulseek download");
-        }
-
-        return Ok(new BackfillResponse
-        {
-            Enqueued = enqueued,
-            Failed = failed,
-            Total = manifest.Items.Count,
-            Message = failed == 0
-                ? $"Successfully downloaded {enqueued} files"
-                : $"Downloaded {enqueued}, failed {failed}",
-            Errors = errors.Count > 0 ? errors : null,
-        });
-    }
-
-    private static async Task CopyContentToFileWithLimitAsync(HttpContent content, Stream destination, long maxBytes, CancellationToken cancellationToken)
-    {
-        var buffer = new byte[81920];
-        var total = 0L;
-
-        await using var source = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        while (true)
-        {
-            var read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-            {
-                return;
-            }
-
-            total += read;
-            if (total > maxBytes)
-            {
-                throw new InvalidOperationException("Share backfill download exceeds the maximum allowed size.");
-            }
-
-            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private static string DescribeBackfillUri(Uri uri)
-    {
-        return $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}";
-    }
-
-    private static bool IsRedirect(HttpStatusCode statusCode)
-    {
-        var code = (int)statusCode;
-        return code >= 300 && code < 400;
-    }
-
-    private static bool TryBuildBackfillUri(string streamUrl, string? ownerEndpoint, out Uri uri)
-    {
-        if (string.IsNullOrWhiteSpace(ownerEndpoint))
-        {
-            uri = null!;
-            return false;
-        }
-
-        if (!Uri.TryCreate(ownerEndpoint, UriKind.Absolute, out var ownerUri) ||
-            (!string.Equals(ownerUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-             !string.Equals(ownerUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) ||
-            !string.IsNullOrEmpty(ownerUri.UserInfo) ||
-            !string.IsNullOrEmpty(ownerUri.Query) ||
-            !string.IsNullOrEmpty(ownerUri.Fragment))
-        {
-            uri = null!;
-            return false;
-        }
-
-        if (!Uri.TryCreate(ownerUri, streamUrl, out uri!))
-        {
-            return false;
-        }
-
-        return string.Equals(uri.Scheme, ownerUri.Scheme, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(uri.Authority, ownerUri.Authority, StringComparison.OrdinalIgnoreCase) &&
-            string.IsNullOrEmpty(uri.UserInfo);
-    }
-
-    private static bool IsTrustedPrivateOwnerOrigin(string? ownerEndpoint, Uri streamUri, IEnumerable<string> trustedOrigins)
-    {
-        if (!Uri.TryCreate(ownerEndpoint, UriKind.Absolute, out var ownerUri))
-        {
-            return false;
-        }
-
-        foreach (var trustedOrigin in trustedOrigins)
-        {
-            if (!Uri.TryCreate(trustedOrigin, UriKind.Absolute, out var trustedUri))
-            {
-                continue;
-            }
-
-            if (string.Equals(ownerUri.Scheme, trustedUri.Scheme, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(ownerUri.IdnHost, trustedUri.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-                ownerUri.Port == trustedUri.Port &&
-                string.Equals(streamUri.Scheme, trustedUri.Scheme, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(streamUri.IdnHost, trustedUri.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-                streamUri.Port == trustedUri.Port)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private void TryDeletePartialBackfillFile(string filePath, string downloadsDirectory)
-    {
-        try
-        {
-            ContentSafety.DeleteStagedFile(filePath, downloadsDirectory);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _log.LogWarning(
-                "[Backfill] Failed to remove staged download ({ExceptionType}, HRESULT {HResult})",
-                ex.GetType().Name,
-                ex.HResult);
-        }
-    }
 }
 
 public class CreateShareGrantRequest
@@ -861,12 +441,3 @@ public class UpdateShareGrantRequest
 
 public class CreateTokenRequest { public int? ExpiresInSeconds { get; set; } }
 public class TokenResponse { public string Token { get; set; } = string.Empty; public int ExpiresInSeconds { get; set; } }
-
-public class BackfillResponse
-{
-    public int Enqueued { get; set; }
-    public int Failed { get; set; }
-    public int Total { get; set; }
-    public string Message { get; set; } = string.Empty;
-    public List<string>? Errors { get; set; }
-}

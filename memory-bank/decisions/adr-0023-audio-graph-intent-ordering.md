@@ -1,6 +1,6 @@
 # ADR-0023: Audio Graph Playback Intent Ordering
 
-**Status**: Accepted
+**Status**: Superseded - the browser player was removed in December 2026
 **Date**: 2026-09-28
 
 ## Context

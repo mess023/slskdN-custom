@@ -134,6 +134,7 @@ starts at 250. It merges page rows into the live list.
 #### Search Actions
 - `POST /api/v0/searches/{searchId}/items/{itemId}/download` - Download search result
 - `POST /api/v0/searches/{searchId}/items/{itemId}/stream` - Stream search result (Pod/Mesh only)
+- Both actions accept an optional JSON body `{ "username": "<response username>", "filename": "<full remote filename>" }` that identifies the file by a stable key (exact match; the `itemId` segment is then ignored, the web UI sends `key`); without a body the legacy `itemId` form `responseIndex[:fileIndex]` (server order) is still accepted. Key errors: 400 `invalid_item_key` (username or filename missing), 404 `file_not_found` (no match), 403 `file_locked` (locked file); a global download exclusion on the selected file returns 403 `download_blocked`.
 
 The search-result download action retains the originating search ID and query
 with the queued request. Both values are available to completed-destination
@@ -447,7 +448,6 @@ Discovery response:
 - `GET /api/v0/share-grants` - List share grants (shared with me)
 - `GET /api/v0/share-grants/{id}` - Get share grant details
 - `GET /api/v0/share-grants/{id}/manifest` - Get collection manifest
-- `POST /api/v0/share-grants/{id}/backfill` - Backfill entire collection
 
 ### Mesh APIs
 

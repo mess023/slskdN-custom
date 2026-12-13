@@ -1,6 +1,3 @@
-# Listed mesh radio uses manual host-scoped playback with paced 44 KiB reads.
-# It retains the global 500 RPC calls per peer per minute budget and permits
-# one concurrent listener-node stream to each host; high bitrate media may buffer.
 ## This file is valid when copied as-is. To enable an example line, remove only
 ## its first `#`; the remaining indentation is the intended YAML indentation.
 #debug: false
@@ -170,13 +167,6 @@
 #  interval_seconds: 300
 #  size_threshold_percent: 0 # exact-size alternatives; raise this to allow a difference
 #  queue_timeout_hours: 2 # cancel a download after this long in a peer's queue; 0 = never
-#player:
-#  external_visualizer:
-#    enabled: false # opt in only; launches on the slskdN host, not the browser device
-#    name: MilkDrop3
-#    path: "" # e.g. C:\Tools\MilkDrop3\MilkDrop 3.exe or /usr/local/bin/milkdrop3-wine
-#    working_directory: "" # optional; defaults to the executable directory when omitted
-#    arguments: [] # optional configured-only args; the browser cannot supply launch args
 #dht:
 #  enabled: true # public BitTorrent DHT rendezvous; set false to stop DHT startup and dependent services
 #  lan_only: false # set true to skip the public BitTorrent DHT engine; known-peer mesh remains available
@@ -339,13 +329,6 @@
 #  advertise: false              # Advertise identity on the local network at startup (default: false)
 #song_id:
 #  max_concurrent_runs: 2        # Process SongID jobs in the background with a fixed worker pool while allowing unbounded queueing
-#player:
-#  external_visualizer:
-#    enabled: false              # Enable authenticated API launch of a locally configured external visualizer helper
-#    name: MilkDrop3
-#    path: ""                    # Executable or launcher script path. Keep empty unless you trust the local slskdN admin surface.
-#    working_directory: ""       # Optional working directory for the launcher
-#    arguments: []               # Optional argument list passed as separate process arguments
 #virtualSoulfind:
 #  bridge:
 #    enabled: false              # Opt in to the legacy Soulfind protocol bridge.

@@ -68,7 +68,7 @@ The rules every PR has to obey.
    sets a single CSS custom property `--msg-scale`. Font, gutters, and avatar
    all derive from it. This is the "old eyes" lever without bloating the
    default.
-6. **Progressive disclosure of metadata.** Member list and listen-along live
+6. **Progressive disclosure of metadata.** The member list lives
    in a collapsible right rail, off by default for DMs, on for rooms/pods,
    remembered per-target.
 7. **Don't fight the protocol.** IRC vocabulary where it fits (`/me`, `/msg`,
@@ -92,7 +92,6 @@ The rules every PR has to obey.
 │ ▓  │                    16:43         3 of 4 sources agree on hash   │ ...   │
 │    │ MESH               ──── new ─────────────────────────────────── │       │
 │    │  & gold★/general●1 16:51  carol  /me waves                      │       │
-│    │  & gold★/listenalong       carol started listenalong: Aphex Twin│       │
 │    │  & dev-pod/general                                              │       │
 │    │                    [Type a message, /help for commands]    [▶]  │       │
 └────┴───────────────────┴─────────────────────────────────────────────┴───────┘
@@ -142,13 +141,13 @@ type Adapter = {
   list(): Promise<Message[]>;
   send(body): Promise<void>;
   members(): Promise<Member[]>;       // null for DMs
-  capabilities: { listenAlong?: boolean, batch?: boolean };
+  capabilities: { batch?: boolean };
 };
 ```
 
-`Message` normalizes to `{ id, ts, sender, body, kind: 'text'|'me'|'system'|'listenalong' }`.
-The listen-along JSON dump visible in the current screenshot becomes
-`kind:'listenalong'` rendered as a one-liner card, not raw text.
+`Message` normalizes to `{ id, ts, sender, body, kind: 'text'|'me'|'system' }`.
+Listen-along control messages left in stored pod history by the removed
+browser player are dropped by the pod adapter instead of rendering as raw JSON.
 
 ## 6. IRC-style rendering rules
 
@@ -159,7 +158,7 @@ The listen-along JSON dump visible in the current screenshot becomes
 - Consecutive messages from the same sender within 60s collapse: nick shown
   only on the first line.
 - `/me` rendered italic, no colon: `* alice waves`.
-- System messages (joins, leaves, listen-along start/stop) use a muted line
+- System messages (joins, leaves) use a muted line
   color.
 - A "new messages" rule fires once when scroll was at bottom and a new burst
   arrives while focus is elsewhere; `Esc` clears it.
@@ -231,5 +230,5 @@ until phase 4 lands and the swap is permanent.
 | 3 | **MessageStream unification** | Complete. `/messages` uses one renderer with chat, room, and pod adapters; the inline `PodChannelSession` and V1 grid workspace are retired from this route. Legacy `ChatSession.jsx` and `RoomSession.jsx` remain only for the older dedicated Chat and Rooms pages. | Medium-high — test churn |
 | 4 | **Tabs + composer** | TabBar above message view; `<Composer>` with `/commands`; `Split right` for second pane. Drop card grid. | Medium |
 | 5 | **MemberRail + popover** | Collapsible rail, persisted per-target. User popover replaces inline `UserCard` chrome. | Low |
-| 6 | **Polish** | Complete. Day separators, nick coloring, `/me`, listen-along cards, new-message marker, quote/copy hover actions, command help, and active-conversation search are implemented. | Low |
+| 6 | **Polish** | Complete. Day separators, nick coloring, `/me`, new-message marker, quote/copy hover actions, command help, and active-conversation search are implemented. (Listen-along cards were removed with the browser player.) | Low |
 | 7 | **(deferred)** | Push channel for messages instead of 2s polling. This needs backend/SignalR contract work and remains intentionally deferred so V2 does not change daemon network behavior. | High, defer |

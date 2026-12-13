@@ -18,12 +18,7 @@ public sealed record MeshStreamTicketRequest(
     string Filename,
     string? PeerId,
     long? ExpectedSize,
-    string? ExpectedHash)
-{
-    public MeshRadioScope? Radio { get; init; }
-}
-
-public sealed record MeshRadioScope(string PartyId, string HostTicket);
+    string? ExpectedHash);
 
 public sealed record MeshStreamTicket(
     string Ticket,
@@ -34,7 +29,4 @@ public sealed record MeshStreamTicket(
     string? ExpectedHash,
     string OwnerKey,
     DateTimeOffset ExpiresAtUtc,
-    string ContentType)
-{
-    public MeshRadioScope? Radio { get; init; }
-}
+    string ContentType);

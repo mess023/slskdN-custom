@@ -155,7 +155,6 @@ namespace slskd
             Events.EventService eventService,
             IServiceProvider serviceProvider,
             IServiceScopeFactory serviceScopeFactory,
-            NowPlaying.NowPlayingService nowPlayingService,
             Transfers.MultiSource.Metrics.ITrafficAccountingService trafficAccountingService)
         {
             Log.Debug("[Application] Constructor called");
@@ -246,7 +245,6 @@ namespace slskd
             EventService = eventService;
             ServiceProvider = serviceProvider;
             ServiceScopeFactory = serviceScopeFactory;
-            NowPlayingService = nowPlayingService;
             TrafficAccounting = trafficAccountingService;
 
             Client = soulseekClient;
@@ -366,7 +364,6 @@ namespace slskd
         private SemaphoreSlim IncomingSearchRequestSemaphore { get; set; }
         private IServiceProvider ServiceProvider { get; set; }
         private IServiceScopeFactory ServiceScopeFactory { get; set; }
-        private NowPlaying.NowPlayingService NowPlayingService { get; set; }
         private Transfers.MultiSource.Metrics.ITrafficAccountingService TrafficAccounting { get; }
 
         public void CollectGarbage()
@@ -707,11 +704,6 @@ namespace slskd
                     else if (OptionsAtStartup.Feature.Mesh)
                     {
                         Log.Warning("HolePunchMeshService not available for registration");
-                    }
-
-                    if (OptionsAtStartup.Feature.Mesh && OptionsAtStartup.Feature.Streaming)
-                    {
-                        router.RegisterService(ServiceProvider.GetRequiredService<Mesh.ServiceFabric.Services.ListedRadioMeshService>());
                     }
 
                     // Register MeshContent service for GetByContentId (T-906, def-5)
@@ -3311,12 +3303,7 @@ namespace slskd
                 }
             }
 
-            // build the base description, optionally appending now-playing info (#39)
-            var baseDescription = Options.Soulseek.Description;
-            var nowPlayingSuffix = NowPlayingService?.GetDescriptionSuffix();
-            var description = string.IsNullOrEmpty(nowPlayingSuffix)
-                ? baseDescription
-                : baseDescription + nowPlayingSuffix;
+            var description = Options.Soulseek.Description;
 
             if (Users.IsBlacklisted(username, endpoint.Address))
             {

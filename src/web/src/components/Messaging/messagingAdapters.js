@@ -5,6 +5,8 @@ import * as rooms from '../../lib/rooms';
 const POLL_INTERVAL_MS = 2_000;
 const ME_PREFIX = '/me ';
 const CTCP_ACTION = 'ACTION ';
+// Listen-along control messages from the removed browser player can remain in stored pod history;
+// the pod adapter drops them so they never render as raw JSON.
 const LISTEN_ALONG_KIND = 'slskdn.listenAlong.v1';
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
@@ -32,11 +34,6 @@ const classifyBody = (rawBody) => {
   }
   if (body.startsWith(CTCP_ACTION) && body.endsWith('')) {
     return { body: body.slice(CTCP_ACTION.length, -1), kind: 'me' };
-  }
-
-  const listenAlong = detectListenAlong(body);
-  if (listenAlong) {
-    return { body, kind: 'listenalong', meta: listenAlong };
   }
 
   return { body, kind: 'text' };
@@ -97,7 +94,6 @@ export const createChatAdapter = ({ username, currentUser }) => {
           ]),
           isSelf,
           kind: classified.kind,
-          meta: classified.meta,
           sender,
           ts: timestamp,
         };
@@ -168,7 +164,6 @@ export const createRoomAdapter = ({ roomName, currentUser }) => {
               ]),
             isSelf: Boolean(isSelf),
             kind: classified.kind,
-            meta: classified.meta,
             sender,
             ts: timestamp,
           };
@@ -210,7 +205,6 @@ export const createPodAdapter = ({ channel, currentUser }) => {
   let latestTimestamp = null;
 
   return {
-    capabilities: { listenAlong: true },
     pollIntervalMs: POLL_INTERVAL_MS,
     topic: channel?.podName
       ? `${channel.podName} / ${channel.channelName || channel.channelId}`
@@ -229,7 +223,7 @@ export const createPodAdapter = ({ channel, currentUser }) => {
 
       const received = asArray(raw)
         .filter((item) => item && typeof item === 'object' && !Array.isArray(item));
-      const mapped = received.map((m) => {
+      const mapped = received.filter((m) => !detectListenAlong(m.body)).map((m) => {
         const sender = m.senderPeerId || 'unknown';
         const isSelf = currentUser && sender === currentUser;
         const classified = classifyBody(m.body);
@@ -240,7 +234,6 @@ export const createPodAdapter = ({ channel, currentUser }) => {
           id: m.messageId || messageId([timestamp, sender, m.body, m.signature]),
           isSelf: Boolean(isSelf),
           kind: classified.kind,
-          meta: classified.meta,
           sender,
           ts: timestamp,
         };

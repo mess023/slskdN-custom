@@ -27,12 +27,11 @@ completed workstream notes, and incident reports live under
 - [System Admin Surfaces](system-surfaces.md) - Guided System UI for policies, integrations, diagnostics, source providers, and local preferences
 - [Transfer Operations](transfer-operations.md) - Completed-download paths, template tokens, collision policy, permissions, request-history retention, and UTC API timestamps
 - [Federation Diagnostics](federation-diagnostics.md) - Read-only ActivityPub and pod-signing diagnostics in System -> Integrations
-- [Pods, Rooms, and Messages](pods-and-rooms.md) - Gold Star strict opt-in, pod rooms, unified messages, and listen-along boundaries
+- [Pods, Rooms, and Messages](pods-and-rooms.md) - Gold Star strict opt-in, pod rooms, and unified messages
 - [Soulseek Type-1 Obfuscation](soulseek-type1-obfuscation.md) - Default-on compatibility posture, mode semantics, runtime status, and safety caveats
 - [Soulseek Native Discovery](soulseek-native-discovery.md) - UI and API guide for native interests, recommendations, similar users, item branching, user-interest lookup, and batch private messages
 - [Pod Private Service Gateway](pod-vpn/vpn-user-guide.md) - Pod-scoped private service tunnels over mesh; not host VPN routing or internet egress
 - [Lidarr Integration](lidarr-integration.md) - Configure quality-aware wanted sync, partial-album track recovery, auto-download, path mapping, and import behavior
-- [Listening Party and Player](listening-party.md) - Integrated player, streaming, visualizers, and listen-along behavior
 - [Virtual Soulfind User Guide](VIRTUAL_SOULFIND_USER_GUIDE.md) - Using Virtual Soulfind and Shadow Index
 - [Solid Integration User Guide](SOLID_USER_GUIDE.md) - Using Solid WebID and Solid-OIDC integration
 
@@ -72,8 +71,6 @@ completed workstream notes, and incident reports live under
 - [Contributing](../CONTRIBUTING.md) - How to contribute to the project
 - [API Documentation](api-documentation.md) - Complete API reference
 - [Local Development](dev/LOCAL_DEVELOPMENT.md) - Development environment setup, including git hook installation
-- [Player Quality Audit](dev/player-quality-audit.md) - Runtime evidence and remaining player completion work
-- [Player Resource Measurement](dev/player-resource-measurement.md) - Isolated native CPU/memory protocol and evidence boundaries
 - [Testing Policy](dev/testing-policy.md) - Required validation policy
 - [Release Checklist](dev/release-checklist.md) - Release validation and packaging checklist
 

@@ -34,54 +34,6 @@ public class MeshStreamsControllerTests
     }
 
     [Fact]
-    public async Task Get_InitialPeerFailureReturnsUnavailableWithoutRangeHeaders()
-    {
-        _streams.Setup(service => service.OpenAsync("ticket", It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new MeshStreamException("Host permission was revoked."));
-        var controller = CreateController();
-        controller.Response.Headers.ContentRange = "bytes 0-3/4";
-        var response = Assert.IsType<ObjectResult>(await controller.Get("ticket", CancellationToken.None));
-        Assert.Equal(503, response.StatusCode);
-        Assert.False(controller.Response.Headers.ContainsKey("Content-Range"));
-    }
-
-    [Theory]
-    [InlineData("bytes=10-19", 206, 10L, 20L, "bytes 10-19/100")]
-    [InlineData("bytes=90-", 206, 90L, 100L, "bytes 90-99/100")]
-    [InlineData("bytes=-10", 206, 90L, 100L, "bytes 90-99/100")]
-    [InlineData("bytes=100-", 416, 0L, 0L, "bytes */100")]
-    [InlineData("bytes=0-1,4-5", 400, 0L, 0L, "")]
-    public async Task Get_RadioTicket_ProcessesSingleRangesWithoutSeekingThePipe(string header, int status, long start, long end, string contentRange)
-    {
-        var controller = CreateController();
-        controller.Request.Headers.Range = header;
-        _tickets.Setup(service => service.Validate("radio-ticket"))
-            .Returns(new MeshStreamTicket("radio-ticket", "content", "track.wav", "host", 100, null, "user:alice", DateTimeOffset.UtcNow.AddMinutes(1), "audio/wav")
-            {
-                Radio = new MeshRadioScope("party", "capability"),
-            });
-        await using var stream = new MemoryStream(new byte[10]);
-        _streams.Setup(service => service.OpenRangeAsync("radio-ticket", start, end, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new MeshStreamLease(stream, "audio/wav", "user:alice"));
-
-        var result = await controller.Get("radio-ticket", CancellationToken.None);
-
-        Assert.Equal(contentRange, controller.Response.Headers.ContentRange.ToString());
-        if (status == 206)
-        {
-            Assert.IsType<FileStreamResult>(result);
-            Assert.Equal(status, controller.Response.StatusCode);
-            Assert.Equal(end - start, controller.Response.ContentLength);
-            Assert.Equal("bytes", controller.Response.Headers.AcceptRanges.ToString());
-        }
-        else
-        {
-            Assert.Equal(status, (result as ObjectResult)?.StatusCode ?? (result as StatusCodeResult)?.StatusCode);
-            _streams.Verify(service => service.OpenRangeAsync(It.IsAny<string>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
-        }
-    }
-
-    [Fact]
     public void CreateTicket_ValidRequest_ReturnsMeshStreamUrl()
     {
         var controller = CreateController();

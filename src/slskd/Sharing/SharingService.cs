@@ -14,8 +14,6 @@ using slskd.Identity;
 /// <summary>Implementation of ISharingService. Delegates to repos and IShareTokenService.</summary>
 public sealed class SharingService : ISharingService
 {
-    private const string StreamsPath = "/api/v0/streams";
-
     private readonly IShareGroupRepository _shareGroups;
     private readonly ICollectionRepository _collections;
     private readonly IShareGrantRepository _grants;
@@ -141,10 +139,6 @@ public sealed class SharingService : ISharingService
         if (c == null) return null;
 
         var items = await _collections.GetItemsAsync(g.CollectionId, ct).ConfigureAwait(false);
-        var effectiveToken = tokenForStreamUrl ?? g.ShareToken;
-        var ownerEndpoint = string.IsNullOrWhiteSpace(g.OwnerEndpoint) ? null : g.OwnerEndpoint.TrimEnd('/');
-        var allowStream = g.AllowStream && (effectiveToken != null || currentUserId != null);
-        var remoteGrantWithoutOwnerEndpoint = ownerEndpoint == null && !string.IsNullOrWhiteSpace(g.ShareToken);
 
         var list = items.Select(i => new ShareManifestItemDto
         {
@@ -154,15 +148,6 @@ public sealed class SharingService : ISharingService
             Title = i.Title,
             Artist = i.Artist,
             Album = i.Album,
-            StreamUrl = allowStream && !remoteGrantWithoutOwnerEndpoint
-                ? (effectiveToken != null
-                    ? (ownerEndpoint != null
-                        ? $"{ownerEndpoint}{StreamsPath}/{i.ContentId}?token={Uri.EscapeDataString(effectiveToken)}"
-                        : $"{StreamsPath}/{i.ContentId}?token={Uri.EscapeDataString(effectiveToken)}")
-                    : (ownerEndpoint != null
-                        ? $"{ownerEndpoint}{StreamsPath}/{i.ContentId}"
-                        : $"{StreamsPath}/{i.ContentId}"))
-                : null,
         }).ToList();
 
         return new ShareManifestDto

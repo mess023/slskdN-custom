@@ -1,5 +1,7 @@
 # ADR-0017: Player Ownership of Room Following
 
+**Status**: Superseded - the browser player and listen-along were removed in December 2026
+
 ## Context
 
 The browser player survives SPA navigation, but the room panel owned its hub

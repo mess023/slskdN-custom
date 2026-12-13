@@ -15,7 +15,7 @@ This guide covers installation, first-run configuration, and the core Soulseek w
 
 ### Extended features
 
-Wishlist automation, player and streaming, metadata discovery, Lidarr, mesh,
+Wishlist automation, streaming, metadata discovery, Lidarr, mesh,
 pods, and other extensions are documented in the relevant guides. Their
 maturity, defaults, and verification coverage vary; consult the feature
 inventory before enabling or relying on them. Experimental status does not
@@ -308,7 +308,7 @@ Use **System** for operator work:
 - **Security**: security dashboard and adversarial/privacy settings.
 - **Policies**: guided YAML for webhooks/scripts, transfer policy, auth/API keys,
   HTTPS, rate limits, DHT, rescue mode, retention, and share scan pressure.
-- **Experience**: browser-local Search, Player, and Messages
+- **Experience**: browser-local Search and Messages
   preferences for page-specific behavior.
 - **Integrations**: VPN, Lidarr, metadata providers, notifications, source feeds,
   FTP, Servarr readiness, and media-server execution contracts.

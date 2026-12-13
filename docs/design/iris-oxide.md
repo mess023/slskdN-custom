@@ -58,9 +58,9 @@ supplies a second foreground/accent hue.
 
 Not color-specific, but part of the same fix:
 
-- The player collapses by default (`slskdn.player.collapsed` /
-  `slskr.player.collapsed` in `localStorage`) until the user explicitly
-  expands it once.
+- The player collapses by default (`slskr.player.collapsed` in
+  `localStorage`) until the user explicitly expands it once. slskdN's
+  browser player (`slskdn.player.collapsed`) has since been removed.
 - Top nav groups low-traffic destinations under `Discover` / `Network` /
   `Sharing` dropdowns instead of one flat 15-item row.
 - System settings groups its 22 tabs into six named sections (Overview,

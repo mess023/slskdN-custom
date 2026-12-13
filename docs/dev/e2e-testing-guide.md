@@ -8,8 +8,7 @@ This guide covers end-to-end (E2E) testing using Playwright with a multi-peer ha
 - Real WebUI bundle (served from wwwroot)
 - Real auth/session/token flows
 - Real storage (per-instance app directories)
-- Real streaming (HTTP Range requests)
-- Real peer interactions (invite/share/backfill/stream)
+- Real peer interactions (invite/share)
 - Optional: Real Soulseek with `flags.no_connect: true` for deterministic CI
 
 ## Test Philosophy
@@ -40,21 +39,10 @@ E2E tests cover **high-value user journeys** (product contract tests):
    - Share to group/user
    - Recipient sees "Shared with me"
 
-5. **Streaming**
-   - Recipient streams an item
-   - Seek works (Range requests)
-   - Concurrency limit blocks excess (optional)
-
-6. **Backfill / Downloads**
-   - Recipient triggers backfill
-   - File appears in downloads, status completes
-
-7. **Permissions / Policy**
-   - Stream denied when policy says no
-   - Download denied when policy says no
+5. **Permissions / Policy**
    - Expired token denied
 
-8. **Disaster Mode Behavior** (if enabled)
+6. **Disaster Mode Behavior** (if enabled)
    - Toggle Soulseek unhealthy state
    - Confirm mesh-only fallback behavior
 
@@ -85,8 +73,6 @@ tests/e2e/
 │   ├── library.spec.ts          # Indexing + browsing
 │   ├── search.spec.ts             # Local search + mesh search
 │   ├── sharing.spec.ts           # Contacts + group + share + manifest
-│   ├── streaming.spec.ts         # Play + seek
-│   ├── backfill.spec.ts          # Download completion
 │   └── policy.spec.ts            # Deny/expire behavior
 └── harness/
     ├── SlskdnNode.ts             # Node launcher (spawns dotnet process)
@@ -427,7 +413,7 @@ rm -rf /tmp/slskdn-test-*
 1. **Create test structure**: Set up `tests/e2e/` directory
 2. **Implement harness**: `SlskdnNode` and `MultiPeerHarness`
 3. **Write smoke tests**: Basic login/page load tests
-4. **Expand to full journeys**: Sharing, streaming, backfill
+4. **Expand to full journeys**: Sharing
 5. **Add CI job**: Integrate into GitHub Actions
 
 See `tests/e2e/README.md` for implementation details.

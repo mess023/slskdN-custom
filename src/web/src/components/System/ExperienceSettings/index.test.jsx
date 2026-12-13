@@ -31,12 +31,12 @@ describe('ExperienceSettings', () => {
     vi.unstubAllGlobals();
   });
 
-  it('surfaces only the Search and Player preferences currently used by the app', () => {
+  it('surfaces only the Search preferences currently used by the app', () => {
     render(<ExperienceSettings />);
 
     expect(screen.getByText('Search')).toBeInTheDocument();
-    expect(screen.getByText('Player')).toBeInTheDocument();
-    expect(screen.getByLabelText('Show browser player preference')).toBeChecked();
+    expect(screen.queryByText('Player')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Show browser player preference')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Show album candidates preference')).toBeChecked();
     expect(
       screen.queryByLabelText('Enable search duplicate folding preference'),
@@ -50,10 +50,10 @@ describe('ExperienceSettings', () => {
     localStorage.setItem(storageKey, JSON.stringify({
       messagesDenseMode: true,
       playerRadioSeedMode: 'queue',
+      playerVisible: false,
     }));
     render(<ExperienceSettings />);
 
-    fireEvent.click(screen.getByLabelText('Show browser player preference'));
     fireEvent.click(screen.getByLabelText('Show album candidates preference'));
     fireEvent.click(screen.getByRole('button', { name: 'Save Local Preferences' }));
 
@@ -72,7 +72,6 @@ describe('ExperienceSettings', () => {
 
     render(<ExperienceSettings />);
 
-    expect(screen.getByLabelText('Show browser player preference')).toBeChecked();
     expect(screen.getByLabelText('Show album candidates preference')).toBeChecked();
     expect(
       screen.queryByLabelText('Show unread message badges preference'),
@@ -83,14 +82,12 @@ describe('ExperienceSettings', () => {
     localStorage.setItem(
       storageKey,
       JSON.stringify({
-        playerVisible: 'false',
         searchAlbumCandidatesVisible: 'false',
       }),
     );
 
     render(<ExperienceSettings />);
 
-    expect(screen.getByLabelText('Show browser player preference')).toBeChecked();
     expect(screen.getByLabelText('Show album candidates preference')).toBeChecked();
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy Report' }));
@@ -98,8 +95,8 @@ describe('ExperienceSettings', () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
       expect.stringContaining('Search: album_candidates=true'),
     );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining('Player: visible=true'),
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalledWith(
+      expect.stringContaining('Player:'),
     );
   });
 

@@ -159,8 +159,7 @@ public class SharingServiceTests
         Assert.Equal("Track", m.Items[0].Title);
         Assert.Equal("Artist", m.Items[0].Artist);
         Assert.Equal("Album", m.Items[0].Album);
-        Assert.NotNull(m.Items[0].StreamUrl);
-        Assert.Contains("token=token123", m.Items[0].StreamUrl);
+        Assert.DoesNotContain("token123", System.Text.Json.JsonSerializer.Serialize(m));
     }
 
     [Fact]
@@ -182,57 +181,7 @@ public class SharingServiceTests
 
         Assert.NotNull(m);
         Assert.Single(m.Items);
-        Assert.NotNull(m.Items[0].StreamUrl);
-        Assert.DoesNotContain("token=", m.Items[0].StreamUrl);
         _grantsMock.Verify(x => x.GetAccessibleByUserAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task GetManifestAsync_IncomingGrantWithoutOwnerEndpoint_OmitsUnreachableStreamUrl()
-    {
-        var svc = CreateService();
-        var grantId = Guid.NewGuid();
-        var collectionId = Guid.NewGuid();
-        var grant = new ShareGrant
-        {
-            Id = grantId,
-            CollectionId = collectionId,
-            AllowStream = true,
-            AudienceId = "network:alice",
-            ShareToken = "remote-share-token",
-        };
-        var collection = new Collection { Id = collectionId, Title = "Remote", Type = CollectionType.ShareList };
-        var items = new List<CollectionItem> { new() { ContentId = "sha256:track" } };
-
-        _grantsMock.Setup(x => x.GetAccessibleByIdAsync(grantId, "alice", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(grant);
-        _collectionsMock.Setup(x => x.GetByIdAsync(collectionId, It.IsAny<CancellationToken>())).ReturnsAsync(collection);
-        _collectionsMock.Setup(x => x.GetItemsAsync(collectionId, It.IsAny<CancellationToken>())).ReturnsAsync(items);
-
-        var manifest = await svc.GetManifestAsync(grantId, null, "alice", CancellationToken.None);
-
-        Assert.NotNull(manifest);
-        Assert.Null(manifest.Items[0].StreamUrl);
-    }
-
-    [Fact]
-    public async Task GetManifestAsync_AllowStreamFalse_OmitsStreamUrl()
-    {
-        var svc = CreateService();
-        var grantId = Guid.NewGuid();
-        var collectionId = Guid.NewGuid();
-        var grant = new ShareGrant { Id = grantId, CollectionId = collectionId, AllowStream = false };
-        var collection = new Collection { Id = collectionId, Title = "Test", Type = CollectionType.ShareList };
-        var items = new List<CollectionItem> { new() { ContentId = "c1" } };
-
-        _grantsMock.Setup(x => x.GetByIdAsync(grantId, It.IsAny<CancellationToken>())).ReturnsAsync(grant);
-        _collectionsMock.Setup(x => x.GetByIdAsync(collectionId, It.IsAny<CancellationToken>())).ReturnsAsync(collection);
-        _collectionsMock.Setup(x => x.GetItemsAsync(collectionId, It.IsAny<CancellationToken>())).ReturnsAsync(items);
-
-        var m = await svc.GetManifestAsync(grantId, "token", null, CancellationToken.None);
-
-        Assert.NotNull(m);
-        Assert.Null(m.Items[0].StreamUrl);
     }
 
     [Fact]

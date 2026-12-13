@@ -11,7 +11,6 @@ using slskd.Integrations.Lidarr;
 using slskd.Integrations.Scripts;
 using slskd.Integrations.VPN;
 using slskd.Integrations.Webhooks;
-using slskd.ListeningParty;
 using Xunit;
 
 public class IntegrationsServiceCollectionExtensionsTests
@@ -31,8 +30,6 @@ public class IntegrationsServiceCollectionExtensionsTests
         Assert.Single(services, descriptor => descriptor.ServiceType == typeof(ILidarrImportService));
         Assert.Single(services, descriptor => descriptor.ServiceType == typeof(ScriptService));
         Assert.Single(services, descriptor => descriptor.ServiceType == typeof(WebhookService));
-        Assert.Single(services, descriptor => descriptor.ServiceType == typeof(global::slskd.NowPlaying.NowPlayingService));
-        Assert.Single(services, descriptor => descriptor.ServiceType == typeof(IListeningPartyService));
         Assert.Equal(2, services.Count(descriptor => descriptor.ServiceType == typeof(IHostedService)));
     }
 }

@@ -40,7 +40,6 @@ import MessageStream from './MessageStream';
 import QuickSwitcher from './QuickSwitcher';
 import UserPopover from './UserPopover';
 import AppContext from '../AppContext';
-import PodListenAlongPanel from '../Player/PodListenAlongPanel';
 import React, {
   useContext,
   useCallback,
@@ -1242,10 +1241,6 @@ const MessagingV2 = ({ initialKind = 'mixed', state }) => {
     return podId && !podChannels.some((channel) => channel.podId === podId);
   });
 
-  const showRoomPlayback = Boolean(activePodChannel &&
-    podChannels.some((channel) => channel.target === activeTab?.target) &&
-    !isPodDirectChannel(activePodChannel));
-
   const gridStyle = {
     '--msgv2-member-width': showMembers ? `${workspace.paneSettings.memberWidth}px` : '0px',
     '--msgv2-tree-width': `${workspace.paneSettings.treeWidth}px`,
@@ -1572,7 +1567,7 @@ const MessagingV2 = ({ initialKind = 'mixed', state }) => {
         tabIndex={0}
        {...interfaceTextProps("Resize channel tree")}/>
 
-      <main className={`msgv2-view${showRoomPlayback ? ' msgv2-view-with-playback' : ''}${actionError ? ' msgv2-view-has-action-error' : ''}`}>
+      <main className={`msgv2-view${actionError ? ' msgv2-view-has-action-error' : ''}`}>
         {actionError && (
           <div
             aria-live="assertive"
@@ -1686,18 +1681,6 @@ const MessagingV2 = ({ initialKind = 'mixed', state }) => {
             />
           </div>
         </header>
-
-        {showRoomPlayback && (
-          <div className="msgv2-room-playback">
-            <PodListenAlongPanel
-              channelId={activePodChannel.channelId}
-              compact
-              key={activeTab.id}
-              podId={activePodChannel.podId}
-              user={currentUser}
-            />
-          </div>
-        )}
 
         <section className="msgv2-stage">
           {initialKind === 'pod' && !podsFeatureEnabled ? (

@@ -69,8 +69,7 @@ public static class MediaCorePodServiceCollectionExtensions
             var controlSigner = sp.GetRequiredService<Mesh.Overlay.IControlSigner>();
             var peerResolution = sp.GetRequiredService<PodCore.IPeerResolutionService>();
             var privacyLayer = sp.GetService<Mesh.Privacy.IPrivacyLayer>();
-            var meshServiceClient = sp.GetRequiredService<Mesh.ServiceFabric.IMeshServiceClient>();
-            return new PodCore.PodMessageRouter(logger, podService, overlayClient, controlSigner, peerResolution, privacyLayer, meshServiceClient);
+            return new PodCore.PodMessageRouter(logger, podService, overlayClient, controlSigner, peerResolution, privacyLayer);
         });
         services.AddSingleton<PodCore.IMessageSigner, PodCore.MessageSigner>();
 

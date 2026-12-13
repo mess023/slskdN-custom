@@ -3,11 +3,6 @@
     --slskd-browse-folderlist-header-color:  black;
     --slskd-browse-folderlist-header-selected-color: #0E6EB8;
     --slskdn-nav-height: 58px;
-    --slskdn-player-height: 248px;
-}
-
-:root.player-collapsed {
-    --slskdn-player-height: 56px;
 }
 
 :root.dark {
@@ -437,7 +432,7 @@ body {
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5) !important;
 }
 
-/* Keep modal interactions above fixed navigation, player, and footer chrome. */
+/* Keep modal interactions above fixed navigation and footer chrome. */
 .ui.page.modals.dimmer {
     z-index: 2000 !important;
 }
@@ -622,14 +617,10 @@ body {
 }
 
 .app {
-    bottom: calc(
-        var(--slskdn-footer-height, 43px) +
-        var(--slskdn-player-reserved-height, var(--slskdn-player-height, 248px))
-    ) !important;
+    bottom: var(--slskdn-footer-height, 43px) !important;
     height: calc(
         100dvh -
-        var(--slskdn-footer-height, 43px) -
-        var(--slskdn-player-reserved-height, var(--slskdn-player-height, 248px))
+        var(--slskdn-footer-height, 43px)
     ) !important;
     left: 0;
     margin: auto;
@@ -648,8 +639,7 @@ body {
     height: calc(
         100dvh -
         var(--slskdn-nav-height, 58px) -
-        var(--slskdn-footer-height, 43px) -
-        var(--slskdn-player-reserved-height, var(--slskdn-player-height, 248px))
+        var(--slskdn-footer-height, 43px)
     );
     min-height: 0 !important;
     overflow-x: hidden;
@@ -1091,10 +1081,6 @@ body {
 @media only screen and (max-width: 767px) {
     .transferlist-progress {
         width: 100%;
-    }
-
-    :root:not(.player-collapsed) {
-        --slskdn-player-height: 318px;
     }
 }
 

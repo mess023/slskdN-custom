@@ -20,8 +20,6 @@ export class MultiPeerHarness {
       noConnect?: boolean;
       radioMesh?: boolean;
       scenePodBridge?: boolean;
-      listenAlongMembers?: boolean;
-      listenAlongPeers?: string[];
       ffmpegPath?: string;
       jwtTtlMilliseconds?: number;
       remoteFileManagement?: boolean;

@@ -65,7 +65,6 @@ export const selectors = {
   sharedWithMe: {
     incomingShareRow: (title: string) => `[data-testid="incoming-share-row-${title}"]`,
     incomingShareOpen: '[data-testid="incoming-share-open"]',
-    incomingBackfill: '[data-testid="incoming-backfill"]',
     sharedManifest: '[data-testid="shared-manifest"]',
     sharedItem: '[data-testid="shared-item"]',
     streamButton: '[data-testid="stream-button"]',

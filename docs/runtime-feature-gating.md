@@ -126,8 +126,8 @@ transfers:
       enabled: false
 ```
 
-The Web player and album-candidate panel are browser-local controls under
-**System → Experience**; they are not server feature gates. Auto-replace is
+The album-candidate panel is a browser-local control under
+**System → Experience**; it is not a server feature gate. Auto-replace is
 already opt-in by default. Backfill is also separate from Mesh and can be
 disabled at runtime with `POST /api/v0/backfill/enable?enabled=false`; that
 switch is in-memory and must be reapplied after a restart.

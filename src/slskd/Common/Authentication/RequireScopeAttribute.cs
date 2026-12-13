@@ -17,12 +17,10 @@ using Microsoft.AspNetCore.Mvc.Filters;
 /// <remarks>
 ///     <para>
 ///         HARDENING-2026-04-20 H13: the legacy model grants every API key access to every
-///         endpoint that only requires authentication. That forces operators who want to wire
-///         Plex / Jellyfin / Tautulli into the NowPlaying webhook to hand the media server a
-///         full-power API key — which gets logged by reverse proxies, inlined into Plex webhook
-///         URLs, and persisted in their config. This attribute lets a key be minted with a
-///         narrow <c>scopes</c> list (e.g. just <c>nowplaying</c>) and still satisfy the
-///         standard <c>[Authorize]</c> gate, without granting the rest of the API.
+///         endpoint that only requires authentication, so an integration that needs one endpoint
+///         must be handed a full-power API key. This attribute lets a key be minted with a
+///         narrow <c>scopes</c> list and still satisfy the standard <c>[Authorize]</c> gate
+///         on the endpoints that require one of those scopes, without granting the rest of the API.
 ///     </para>
 ///     <para>
 ///         Apply on top of an <c>[Authorize]</c> attribute — this filter does not authenticate,

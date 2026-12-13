@@ -97,11 +97,6 @@ page:
 - **Share Collection**: Collections and System -> Shares cover collection share
   actions and local share-scan posture; System -> Library Health covers
   review-first repair/export work.
-- **Play Local Files**: the persistent player, collection play actions, and
-  System -> Library Health expose local playback and library readiness.
-- **Join Listening Party**: Messages/pod routes and the persistent player cover
-  current listen-along entry points; keep new broadcast features opt-in and
-  privacy-reviewed.
 
 ## Policies
 
@@ -142,8 +137,6 @@ It covers:
   preview density.
 - Discovery filters, confidence floor, stale age, and evidence-detail
   preference.
-- Player queue, radio, ratings, history, scrobble, visualizer, and keyboard
-  posture.
 - Messages dense mode, pinned restore, unread badges, user filtering, and local
   search preference.
 

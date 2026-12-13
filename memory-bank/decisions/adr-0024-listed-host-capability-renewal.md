@@ -1,6 +1,6 @@
 # ADR-0024: Listed Host Capability Renewal and Session Fencing
 
-**Status**: Accepted
+**Status**: Superseded - listed radio and the listening party were removed in December 2026
 **Date**: 2026-09-28
 
 ## Context

@@ -33,7 +33,6 @@ describe('collections', () => {
     await collections.updateCollectionItem('collection/1', 'item/1', { title: 'track' });
     await collections.getShare('share/1');
     await collections.getShareManifest('share/1', 'token/1');
-    await collections.backfillShare('share/1');
 
     expect(api.get).toHaveBeenCalledWith('/sharegroups/group%2F1');
     expect(api.get).toHaveBeenCalledWith('/sharegroups/group%2F1/members?detailed=true');
@@ -44,6 +43,5 @@ describe('collections', () => {
     expect(api.get).toHaveBeenCalledWith('/share-grants/share%2F1/manifest', {
       headers: { 'X-Share-Token': 'token/1' },
     });
-    expect(api.post).toHaveBeenCalledWith('/share-grants/share%2F1/backfill');
   });
 });

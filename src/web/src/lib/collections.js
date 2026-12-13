@@ -53,8 +53,6 @@ export const getShareManifest = (id, token) => {
     : api.get(url);
 };
 
-export const backfillShare = (id) => api.post(`/share-grants/${encodeURIComponent(id)}/backfill`);
-
 // Library Items (for Collections picker)
 // Note: api baseURL already includes /api/v0, so use relative path
 export const searchLibraryItems = (query, kinds, limit = 100) => {

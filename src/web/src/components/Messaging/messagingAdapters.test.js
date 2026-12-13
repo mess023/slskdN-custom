@@ -172,6 +172,30 @@ describe('createPodAdapter', () => {
     expect(pods.getMessages).toHaveBeenNthCalledWith(3, first.podId, 'general', 2_999);
   });
 
+  it('hides stored listen-along control messages from the removed player', async () => {
+    const legacy = podMessage({
+      body: JSON.stringify({ action: 'play', kind: 'slskdn.listenAlong.v1', title: 'Xtal' }),
+      id: 'listen-1',
+      timestamp: 1_000,
+    });
+    const text = podMessage({ body: 'hello', id: 'm2', timestamp: 2_000 });
+    const json = podMessage({ body: '{"foo":"bar"}', id: 'm3', timestamp: 3_000 });
+    pods.getMessages.mockResolvedValueOnce([legacy, text, json]).mockResolvedValueOnce([]);
+    const adapter = createPodAdapter({
+      channel: { channelId: 'general', podId: legacy.podId },
+      currentUser: 'local-peer',
+    });
+
+    await expect(adapter.list()).resolves.toEqual({
+      messages: [
+        expect.objectContaining({ body: 'hello', id: 'm2', kind: 'text' }),
+        expect.objectContaining({ body: '{"foo":"bar"}', id: 'm3', kind: 'text' }),
+      ],
+    });
+    await adapter.list();
+    expect(pods.getMessages).toHaveBeenLastCalledWith(legacy.podId, 'general', 2_999);
+  });
+
   it('normalizes malformed member responses but propagates transport failures', async () => {
     pods.getMembers
       .mockResolvedValueOnce({ peerId: 'not-an-array' })

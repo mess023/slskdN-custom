@@ -10,37 +10,10 @@ This directory contains end-to-end tests for slskdn using Playwright.
 - `library.spec.ts` - Library indexing and browsing
 - `search.spec.ts` - Search functionality
 - `multippeer-sharing.spec.ts` - Multi-peer sharing workflows (invites, groups, collections, shares)
-- `streaming.spec.ts` - Streaming functionality
-- `policy.spec.ts` - Policy enforcement (stream/download restrictions)
 
 ## Intentionally Skipped Tests
 
 Some tests are intentionally skipped because they are better tested at the API level or require specific timing/setup that is difficult to achieve reliably in E2E tests.
-
-### `policy.spec.ts`
-
-#### `expired_token_denied`
-**Status**: Skipped  
-**Reason**: This test requires precise timing (create share with 1-second expiry, wait 2 seconds, verify denial). This is better tested at the API level where timing can be controlled precisely. E2E tests are inherently flaky for sub-second timing requirements.
-
-**Alternative**: API-level unit/integration tests can create shares with specific expiry times and verify token validation logic directly.
-
-### `streaming.spec.ts`
-
-#### `concurrency_limit_blocks_excess_streams`
-**Status**: Skipped  
-**Reason**: This test requires specific share setup with `MaxConcurrentStreams=1` and multiple streamable items. The test would need to:
-1. Create a share with specific concurrency policy
-2. Start first stream
-3. Attempt second stream
-4. Verify second stream is blocked
-
-This is better tested at the API level where we can:
-- Mock the stream session limiter
-- Verify policy enforcement logic directly
-- Test edge cases more reliably
-
-**Alternative**: API-level tests can directly test `IStreamSessionLimiter` and policy enforcement without UI interaction.
 
 ### `search.spec.ts` / `library.spec.ts`
 
@@ -58,35 +31,6 @@ These are graceful skips that allow tests to pass when features are intentionall
 # Start nodes manually or let harness start them
 pnpm --filter @slskdn/web test:e2e
 ```
-
-### Player Screen-Reader Speech
-
-The isolated Orca runner builds the Web app and Release backend, then starts
-the selected Playwright browser beside Orca and Speech Dispatcher in a
-digest-pinned Playwright container. The container shares the virtual display,
-accessibility bus and isolated audio sinks with the host runner; screen-reader
-speech is captured separately from player audio:
-
-```bash
-pnpm --filter @slskdn/web run test:player:screen-reader
-```
-
-By default, `SLSKDN_PLAYER_A11Y_BROWSER` is `chromium` and
-`SLSKDN_PLAYER_A11Y_SUITE` is `all`. The full suite checks playback-status
-speech plus keyboard changes to volume and equalizer values. Set the suite to
-`playback` or `controls` to run only that part. Set the browser to `firefox` or
-`webkit` to run the matching browser from the same Playwright image. Docker,
-the .NET 10 SDK, and the project’s normal pnpm dependencies must be available.
-
-Current direct evidence covers the full suite in Linux Chromium and Firefox
-(2/2 workflows in each). The Firefox playback-only profile also passes 1/1;
-Orca speaks the track-start, pause/resume, compact-mode, stop, volume and
-equalizer updates. The controls workflow checks consistent Up/Right increases
-and Down/Left decreases for the vertical equalizer sliders in Chromium and
-Firefox; its headless WebKit browser assertion also passes. Orca cannot resolve
-WebKit's page accessibility root in the current pinned runtime, so WebKit
-speech is not verified. See
-`docs/dev/player-quality-audit.md` for the tested scope and remaining gaps.
 
 ### CI Environment
 
@@ -117,24 +61,6 @@ pnpm --filter @slskdn/web exec vitest run scripts/soulseekPrivateMessageIdMapper
 ```bash
 pnpm --filter @slskdn/web test:core:soulseek-journeys
 ```
-
-The Player radio overlap runner exercises a listed stream during reciprocal
-Soulseek transfers between two local nodes, checks the fairness response while
-traffic is active, and confirms a fresh ranged stream after the active Player
-stream is stopped. Each node is capped at 128 KiB/s. Run it with:
-
-```bash
-pnpm --filter @slskdn/web test:player:soulseek-radio
-```
-
-It uses the pinned loopback Soulfind image with `--pull=never` and publishes
-its port only on `127.0.0.1`; it does not contact public Soulseek peers. This
-is loopback evidence and does not establish WAN behavior.
-
-Player resource captures keep `/proc` read interruptions, recovered retries,
-unavailable memory samples and process churn distinct. The collector retries
-`EINTR` and `EAGAIN` once; missing process paths, persistent errors and PID
-identity changes remain unavailable rather than being counted as zero.
 
 ## Test Harness
 

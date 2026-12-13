@@ -16,10 +16,6 @@ vi.mock('../../lib/collections', () => ({
   searchLibraryItems: vi.fn(),
 }));
 
-vi.mock('../Player/PlayCollectionItemButton', () => ({
-  default: () => null,
-}));
-
 describe('Collections', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -85,6 +81,26 @@ describe('Collections', () => {
 
     expect(await screen.findByText('Failed to create share'))
       .toBeInTheDocument();
+  });
+
+  it('creates shares without the removed stream and download policy controls', async () => {
+    collectionsAPI.createShare.mockResolvedValue({ data: {} });
+
+    render(<Collections />);
+
+    fireEvent.click(await screen.findByText('Fixture Collection'));
+    await waitFor(() => expect(collectionsAPI.getCollectionItems).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('share-create'));
+    fireEvent.click(await screen.findByTestId('share-create-submit'));
+
+    expect(screen.queryByTestId('share-policy-stream')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('share-policy-download')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Allow download')).not.toBeInTheDocument();
+    await waitFor(() => expect(collectionsAPI.createShare).toHaveBeenCalledWith({
+      audienceId: 'group-1',
+      audienceType: 'ShareGroup',
+      collectionId: 'collection-1',
+    }));
   });
 
   it('explains collection actions without invoking them on hover', async () => {

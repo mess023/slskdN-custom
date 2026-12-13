@@ -1,6 +1,6 @@
 # ADR-0021: Confirmed Broadcast Settings
 
-**Status**: Accepted
+**Status**: Superseded - the listening party was removed in December 2026
 
 **Date**: 2026-09-28
 

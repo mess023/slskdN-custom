@@ -105,6 +105,32 @@ export const buildDownloadRequestFiles = (files, searchId, searchText) =>
     searchText,
   }));
 
+export const openPeerStream = async (username, file) => {
+  const result = await streaming.createPeerStreamTicket({
+    username,
+    filename: file.filename,
+    size: file.size,
+  });
+  const streamUrl = streaming.buildPeerStreamUrl(result.streamUrl);
+  if (streamUrl) {
+    window.open(streamUrl, '_blank', 'noopener');
+  }
+};
+
+// The server resolves the file by username + full remote filename, never by the client's sorted or
+// filtered row position; 'key' in the path is only a readable placeholder.
+export const openSearchItemStream = async (searchId, { username, filename }) => {
+  const result = await api.post(
+    buildSearchItemActionPath(searchId, 'key', 'stream'),
+    { filename, username },
+  );
+
+  const streamUrl = streaming.buildPeerStreamUrl(result.data?.stream_url);
+  if (streamUrl) {
+    window.open(streamUrl, '_blank', 'noopener');
+  }
+};
+
 const buildTree = (response) => {
   let files = asArray(response.files);
   const lockedFiles = asArray(response.lockedFiles);
@@ -236,7 +262,7 @@ class Response extends Component {
   download = (username, files) => {
     this.setState({ downloadRequest: 'inProgress' }, async () => {
       try {
-        const { destination, response, responseIndex, searchId, searchText } = this.props;
+        const { destination, response, searchId, searchText } = this.props;
         const sourceProviders = asArray(response.sourceProviders);
 
         // Check if this is a bridged search result (has provenance) and we have searchId
@@ -246,27 +272,23 @@ class Response extends Component {
         ) {
           // Use new action routing endpoint for bridged searches
           // Download all selected files
-          const downloadPromises = files.map(async (file) => {
-            const fileIndex =
-              response.files?.findIndex((f) => f.filename === file.filename) ??
-              response.lockedFiles?.findIndex(
-                (f) => f.filename === file.filename,
-              ) ??
-              -1;
-            if (fileIndex < 0) {
-              throw new Error(`File ${file.filename} not found in response`);
+          // Locked files are never downloaded through the action endpoint (the server refuses them).
+          const unlockedFiles = files.filter((file) => !file.locked);
+          const skippedLocked = files.length - unlockedFiles.length;
+          if (skippedLocked > 0) {
+            const lockedMessage = this.localize('Locked files cannot be downloaded ({count} skipped)', { count: this.formatNumber(skippedLocked) });
+            if (unlockedFiles.length === 0) {
+              toast.error(lockedMessage);
+              this.setState({ downloadError: { data: lockedMessage }, downloadRequest: 'error' });
+              return;
             }
-
-            const itemId = `${responseIndex ?? 0}:${fileIndex}`;
-            return api.post(
-              buildSearchItemActionPath(
-                searchId,
-                itemId,
-                'download',
-                destination,
-              ),
-            );
-          });
+            toast.warning(lockedMessage);
+          }
+          const downloadPromises = unlockedFiles.map((file) =>
+            api.post(
+              buildSearchItemActionPath(searchId, 'key', 'download', destination),
+              { filename: file.filename, username: response.username },
+            ));
 
           await Promise.all(downloadPromises);
         } else {
@@ -297,38 +319,21 @@ class Response extends Component {
     if (!file) return;
 
     try {
-      const result = await streaming.createPeerStreamTicket({
-        username,
-        filename: file.filename,
-        size: file.size,
-      });
-      const streamUrl = streaming.buildPeerStreamUrl(result.streamUrl);
-      if (streamUrl) {
-        window.open(streamUrl, '_blank', 'noopener');
-      }
+      await openPeerStream(username, file);
     } catch (error) {
       toast.error(this.localizedError(error, 'Stream preview failed'));
     }
   };
 
   streamSearchActionPreview = async (file) => {
-    const { response: responseProperty, responseIndex, searchId } = this.props;
-    if (!file || !searchId) return;
+    const { response: responseProperty, searchId } = this.props;
+    if (!file || file.locked || !searchId) return;
 
     try {
-      const fileIndex =
-        responseProperty.files?.findIndex((f) => f.filename === file.filename) ??
-        -1;
-      if (fileIndex < 0) return;
-
-      const itemId = `${responseIndex ?? 0}:${fileIndex}`;
-      const result = await api.post(
-        buildSearchItemActionPath(searchId, itemId, 'stream'),
-      );
-
-      if (result.data?.stream_url) {
-        window.open(result.data.stream_url, '_blank', 'noopener');
-      }
+      await openSearchItemStream(searchId, {
+        filename: file.filename,
+        username: responseProperty.username,
+      });
     } catch (error) {
       toast.error(this.localizedError(error, 'Stream failed'));
     }
@@ -594,29 +599,9 @@ class Response extends Component {
     downloadError,
   ) => {
     const noSelection = selectedFiles.length === 0;
-    const { candidateRank, playerVisible = true, response } = this.props;
+    const { candidateRank, response } = this.props;
     const { qualitySummary } = this.state;
-    const sourceProviders = asArray(response.sourceProviders);
-    const hasPodSource = sourceProviders.includes('pod');
-    const hasMeshSource = sourceProviders.includes('mesh');
-    const primarySource = response.primarySource || 'scene';
-    const selectedStreamFile = selectedFiles[0];
-    const hasContentId = Boolean(
-      selectedStreamFile?.contentId || response.podContentRef?.contentId,
-    );
-    const canStreamFromSearch =
-      (hasPodSource || hasMeshSource) && hasContentId;
-    let streamTooltip = 'Preview the first selected audio file from this Soulseek peer. This manual stream is limited and does not save the file or start a batch download.';
-    let streamTooltipParameters = {};
-    if (canStreamFromSearch) {
-      streamTooltip =
-        primarySource === 'mesh'
-          ? 'Stream this content-ID result from the mesh peer.'
-          : 'Stream from Pod: {availability}.';
-      streamTooltipParameters = {
-        availability: this.localize(primarySource === 'pod' ? 'Preferred' : 'Available'),
-      };
-    }
+    const stream = streaming.getStreamAction(response, selectedFiles[0]);
     const preview = buildSearchActionPreview({
       candidateRank,
       communityQualitySummary: response.communityQualitySummary || qualitySummary,
@@ -675,34 +660,32 @@ class Response extends Component {
                {...interfaceTextProps("Preview")}/>
             }
            {...interfaceTextProps("Preview the selected download action, route, files, size, and warnings without starting a transfer.")}/>
-          {playerVisible && (
-            <Popup
-              content={streamTooltip}
-              parameters={streamTooltipParameters}
-              position="top center"
-              trigger={
-                <Button
-                  basic
-                  color="blue"
-                  content={interfaceText("Stream")}
-                  disabled={
-                    noSelection ||
-                    this.props.disabled ||
-                    downloadRequest === 'inProgress'
-                  }
-                  icon="play"
-                  onClick={() =>
-                    canStreamFromSearch
-                      ? this.streamSearchActionPreview(selectedFiles[0])
-                      : this.streamPreview(
-                          this.props.response.username,
-                          selectedFiles[0],
-                        )
-                  }
-                 {...interfaceTextProps("Stream")}/>
-              }
-            />
-          )}
+          <Popup
+            content={stream.tooltip}
+            parameters={stream.fromSearch ? { availability: this.localize(stream.availability) } : {}}
+            position="top center"
+            trigger={
+              <Button
+                basic
+                color="blue"
+                content={interfaceText("Stream")}
+                disabled={
+                  noSelection ||
+                  this.props.disabled ||
+                  downloadRequest === 'inProgress'
+                }
+                icon="play"
+                onClick={() =>
+                  stream.fromSearch
+                    ? this.streamSearchActionPreview(selectedFiles[0])
+                    : this.streamPreview(
+                        this.props.response.username,
+                        selectedFiles[0],
+                      )
+                }
+               {...interfaceTextProps("Stream")}/>
+            }
+          />
           {downloadRequest === 'inProgress' && (
             <Icon
               loading
@@ -745,7 +728,6 @@ class Response extends Component {
       onUnblock,
       response,
       candidateRank,
-      playerVisible = true,
       userGroup,
       userGroupLoading,
       userNote,
