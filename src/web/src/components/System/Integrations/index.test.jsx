@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import * as federationDiagnostics from '../../../lib/federationDiagnostics';
 import * as lidarr from '../../../lib/lidarr';
 import * as optionsApi from '../../../lib/options';
+import * as wishlistApi from '../../../lib/wishlist';
 import Integrations from './index';
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -22,6 +23,10 @@ vi.mock('../../../lib/options', () => ({
   applyOverlay: vi.fn(),
   getYaml: vi.fn(),
   updateYaml: vi.fn(),
+}));
+
+vi.mock('../../../lib/wishlist', () => ({
+  sendDigestTest: vi.fn(),
 }));
 describe('Integrations', () => {
   beforeEach(() => {
@@ -513,6 +518,9 @@ describe('Integrations', () => {
     await waitFor(() => {
       expect(optionsApi.applyOverlay).toHaveBeenCalledWith({
         integration: {
+          homeAssistant: {
+            enabled: false,
+          },
           ntfy: {
             enabled: true,
             notificationPrefix: 'slskdN',
@@ -583,6 +591,181 @@ describe('Integrations', () => {
     expect(
       screen.getByText('Notification integration settings saved to YAML.'),
     ).toBeInTheDocument();
+  });
+
+  it('applies the Home Assistant digest settings and sends the webhook URL only when typed', async () => {
+    optionsApi.applyOverlay.mockResolvedValue({});
+
+    render(
+      <Integrations
+        options={{
+          integration: {
+            homeAssistant: { enabled: false, webhookUrl: null },
+          },
+          remoteConfiguration: true,
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Home Assistant Off')).toBeInTheDocument();
+    expect(screen.getByText('Send test notification').closest('button')).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText('Enable the Home Assistant wishlist digest'));
+    expect(
+      screen.getByText('Home Assistant needs a webhook URL before the digest can be sent.'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('Apply Runtime')[0].closest('button')).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Home Assistant webhook URL'), {
+      target: { value: ' http://ha.local:8123/api/webhook/abc ' },
+    });
+    fireEvent.click(screen.getAllByText('Apply Runtime')[0]);
+
+    await waitFor(() => {
+      expect(optionsApi.applyOverlay).toHaveBeenCalledTimes(1);
+    });
+    expect(optionsApi.applyOverlay.mock.calls[0][0].integration.homeAssistant).toEqual({
+      enabled: true,
+      webhookUrl: 'http://ha.local:8123/api/webhook/abc',
+    });
+    expect(screen.getByLabelText('Home Assistant webhook URL')).toHaveValue('');
+    expect(screen.getByText('Send test notification').closest('button')).not.toBeDisabled();
+
+    fireEvent.click(screen.getAllByText('Apply Runtime')[0]);
+
+    await waitFor(() => {
+      expect(optionsApi.applyOverlay).toHaveBeenCalledTimes(2);
+    });
+    expect(optionsApi.applyOverlay.mock.calls[1][0].integration.homeAssistant).toEqual({
+      enabled: true,
+    });
+  });
+
+  it('persists the Home Assistant digest settings to YAML', async () => {
+    optionsApi.getYaml.mockResolvedValue('integrations: {}\n');
+    optionsApi.updateYaml.mockResolvedValue({});
+
+    render(
+      <Integrations
+        options={{
+          integration: { homeAssistant: {} },
+          remoteConfiguration: true,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText('Enable the Home Assistant wishlist digest'));
+    fireEvent.change(screen.getByLabelText('Home Assistant webhook URL'), {
+      target: { value: 'http://ha.local:8123/api/webhook/abc' },
+    });
+    fireEvent.click(screen.getAllByText('Save YAML')[1]);
+
+    await waitFor(() => {
+      expect(optionsApi.updateYaml).toHaveBeenCalled();
+    });
+    const yaml = optionsApi.updateYaml.mock.calls[0][0].yaml;
+    expect(yaml).toContain('home_assistant:');
+    expect(yaml).toContain('enabled: true');
+    expect(yaml).toContain('webhook_url: http://ha.local:8123/api/webhook/abc');
+  });
+
+  it('keeps the stored Home Assistant webhook URL out of YAML when none is typed', async () => {
+    optionsApi.getYaml.mockResolvedValue('integrations: {}\n');
+    optionsApi.updateYaml.mockResolvedValue({});
+
+    render(
+      <Integrations
+        options={{
+          integration: { homeAssistant: { enabled: true, webhookUrl: '*****' } },
+          remoteConfiguration: true,
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Home Assistant On')).toBeInTheDocument();
+    expect(screen.queryByText('*****')).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByText('Save YAML')[1]);
+
+    await waitFor(() => {
+      expect(optionsApi.updateYaml).toHaveBeenCalled();
+    });
+    const yaml = optionsApi.updateYaml.mock.calls[0][0].yaml;
+    expect(yaml).toContain('home_assistant:');
+    expect(yaml).not.toContain('webhook_url');
+  });
+
+  it('sends a Home Assistant test notification and reports success', async () => {
+    wishlistApi.sendDigestTest.mockResolvedValue({ items: 3 });
+
+    render(
+      <Integrations
+        options={{
+          integration: { homeAssistant: { enabled: false, webhookUrl: '*****' } },
+          remoteConfiguration: true,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByText('Send test notification'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Test notification sent.')).toBeInTheDocument();
+    });
+    expect(wishlistApi.sendDigestTest).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks Apply and Save when the typed Home Assistant webhook URL is not http or https', async () => {
+    render(
+      <Integrations
+        options={{
+          integration: { homeAssistant: {} },
+          remoteConfiguration: true,
+        }}
+      />,
+    );
+
+    const invalidMessage =
+      'The Home Assistant webhook URL must start with http:// or https://.';
+    const input = screen.getByLabelText('Home Assistant webhook URL');
+    expect(input).toHaveAttribute('autocomplete', 'new-password');
+
+    fireEvent.change(input, { target: { value: 'homeassistant.local:8123/api/webhook/abc' } });
+    expect(screen.getByText(invalidMessage)).toBeInTheDocument();
+    expect(screen.getAllByText('Apply Runtime')[0].closest('button')).toBeDisabled();
+    expect(screen.getAllByText('Save YAML')[1].closest('button')).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: 'https://ha.local:8123/api/webhook/abc' } });
+    expect(screen.queryByText(invalidMessage)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Apply Runtime')[0].closest('button')).not.toBeDisabled();
+  });
+
+  it('shows the fallback error when the Home Assistant test notification fails', async () => {
+    wishlistApi.sendDigestTest.mockRejectedValue({
+      response: {
+        data: 'Home Assistant did not accept the test notification.',
+        status: 502,
+      },
+    });
+
+    render(
+      <Integrations
+        options={{
+          integration: { homeAssistant: { webhookUrl: '*****' } },
+          remoteConfiguration: true,
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByText('Send test notification'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'The test notification could not be sent. Check the webhook URL and whether Home Assistant is reachable.',
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Test notification sent.')).not.toBeInTheDocument();
   });
 
   it('applies FTP integration settings without exposing secrets', async () => {

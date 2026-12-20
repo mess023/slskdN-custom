@@ -154,7 +154,8 @@ change daemon configuration or execute any network/file action.
   Chromaprint, AcoustID, MusicBrainz, and optional auto-tagging. The surface
   shows only the downloaded file basename, stage, timing, result, and concise
   failure/skip reason; raw fingerprints and full local paths are not exposed.
-- Notification providers: Pushbullet, Ntfy, and Pushover.
+- Notification providers: Pushbullet, Ntfy, and Pushover, plus the hourly
+  Home Assistant wishlist digest with a test-notification button.
 - Source-feed imports: Spotify, YouTube, and Last.fm.
 - FTP completed-download upload settings.
 - Servarr readiness and media-server execution contracts for Plex,

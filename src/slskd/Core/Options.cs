@@ -3963,6 +3963,12 @@ namespace slskd
             public PushoverOptions Pushover { get; init; } = new PushoverOptions();
 
             /// <summary>
+            ///     Gets Home Assistant options.
+            /// </summary>
+            [Validate]
+            public HomeAssistantOptions HomeAssistant { get; init; } = new HomeAssistantOptions();
+
+            /// <summary>
             ///     Gets Chromaprint integration options.
             /// </summary>
             [Validate]
@@ -4639,6 +4645,53 @@ namespace slskd
                         {
                             results.Add(new ValidationResult($"The Enabled field is true, but no Token has been specified for Pushover."));
                         }
+                    }
+
+                    return results;
+                }
+            }
+
+            /// <summary>
+            ///     Home Assistant options.
+            /// </summary>
+            public class HomeAssistantOptions : IValidatableObject
+            {
+                /// <summary>
+                ///     Gets a value indicating whether the hourly wishlist digest is sent to Home Assistant.
+                /// </summary>
+                [Argument(default, "home-assistant")]
+                [EnvironmentVariable("HOME_ASSISTANT")]
+                [Description("send an hourly wishlist digest to a Home Assistant webhook")]
+                public bool Enabled { get; init; } = false;
+
+                /// <summary>
+                ///     Gets the Home Assistant webhook URL.
+                /// </summary>
+                [Argument(default, "home-assistant-webhook-url")]
+                [EnvironmentVariable("HOME_ASSISTANT_WEBHOOK_URL")]
+                [Description("Home Assistant webhook URL, e.g. http://homeassistant.local:8123/api/webhook/<id>")]
+                [Secret]
+                public string? WebhookUrl { get; init; }
+
+                /// <summary>
+                ///     Extended validation.
+                /// </summary>
+                /// <returns></returns>
+                public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+                {
+                    var results = new List<ValidationResult>();
+
+                    if (string.IsNullOrWhiteSpace(WebhookUrl))
+                    {
+                        if (Enabled)
+                        {
+                            results.Add(new ValidationResult("The Enabled field is true, but no WebhookUrl has been specified for Home Assistant."));
+                        }
+                    }
+                    else if (!Uri.TryCreate(WebhookUrl, UriKind.Absolute, out var uri)
+                        || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                    {
+                        results.Add(new ValidationResult("The Home Assistant WebhookUrl must be an absolute http or https URL."));
                     }
 
                     return results;

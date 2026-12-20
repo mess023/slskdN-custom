@@ -667,6 +667,9 @@
 #    notification_prefix: "slskdN"
 #    notify_on_private_message: true
 #    notify_on_room_mention: true
+#  home_assistant:
+#    enabled: false
+#    webhook_url: ~                              # http://<home-assistant-host>:8123/api/webhook/<id>; treated as a secret
 #Mesh runtime controls require feature.Mesh. There is no mesh.enabled option.
 #The public BitTorrent DHT finds overlay endpoints; mesh DHT stores small signed
 #metadata; file and chunk bytes travel over the slskdN mesh overlay, not DHT or BitTorrent.

@@ -424,6 +424,38 @@ namespace slskd.Wishlist.API
 
             return Ok(result);
         }
+
+        /// <summary>
+        ///     Sends a test digest of the most recently completed wishlist items to the configured Home Assistant webhook.
+        /// </summary>
+        /// <param name="digest">The wishlist digest service.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The number of wishlist items in the test message.</returns>
+        /// <response code="200">Home Assistant accepted the test message.</response>
+        /// <response code="400">No Home Assistant webhook URL is configured.</response>
+        /// <response code="502">Home Assistant did not accept the test message.</response>
+        [HttpPost("digest/test")]
+        [Authorize(Policy = AuthPolicy.Any, Roles = AuthRole.AdministratorOnly)]
+        [ProducesResponseType(200)]
+        [ProducesResponseType(400)]
+        [ProducesResponseType(502)]
+        public async Task<IActionResult> SendDigestTest(
+            [FromServices] WishlistDigestService digest,
+            CancellationToken cancellationToken = default)
+        {
+            var result = await digest.SendTestAsync(cancellationToken);
+            if (!result.Configured)
+            {
+                return BadRequest("No Home Assistant webhook URL is configured.");
+            }
+
+            if (!result.Sent)
+            {
+                return StatusCode(502, "Home Assistant did not accept the test notification.");
+            }
+
+            return Ok(new { result.Items });
+        }
     }
 
     /// <summary>

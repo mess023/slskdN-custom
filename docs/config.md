@@ -1724,6 +1724,124 @@ integrations:
     cooldown_time: 900000
 ```
 
+### Home Assistant wishlist digest
+
+slskdN can send an hourly digest of finished wishlist downloads to a Home
+Assistant webhook. A Home Assistant automation then forwards it to your phone
+(Companion app) and PC (HASS.Agent). For the step-by-step setup, including the
+ready-made automation, see [Home Assistant](integrations/home-assistant.md).
+
+| Command-Line                   | Environment Variable               | Description                                                              |
+| ------------------------------ | ---------------------------------- | ------------------------------------------------------------------------ |
+| `--home-assistant`             | `SLSKD_HOME_ASSISTANT`             | Determines whether the hourly wishlist digest is sent (default `false`)  |
+| `--home-assistant-webhook-url` | `SLSKD_HOME_ASSISTANT_WEBHOOK_URL` | Home Assistant webhook URL, such as `http://homeassistant.local:8123/api/webhook/<id>` |
+
+#### **YAML**
+```yaml
+integrations:
+  home_assistant:
+    enabled: false
+    webhook_url: ~
+```
+
+You can also set both values in the web UI under **System -> Integrations ->
+Notifications** (Apply Runtime or Save YAML), or in the YAML editor under
+**System -> Options**. Changes apply without a restart.
+
+| Check | Where | Result |
+| --- | --- | --- |
+| Typed URL does not start with `http://` or `https://` | Notifications form (Apply Runtime and Save YAML) | Blocked with "The Home Assistant webhook URL must start with http:// or https://." |
+| Enabled without a webhook URL, or a URL that is not an absolute `http`/`https` URL | Options validation (YAML, environment, CLI, runtime overlay) | Rejected as invalid configuration |
+
+Configure the digest in one place: either environment variables or YAML, or
+the Notifications form, not split between them. **Save YAML** in the
+Notifications form always writes `integrations.home_assistant.enabled`, and the
+YAML file is validated on its own. A webhook URL that only lives in an
+environment variable or the runtime overlay therefore makes that YAML invalid
+(enabled without a URL).
+
+#### When a digest is sent
+
+| Rule | Detail |
+| --- | --- |
+| Schedule | At the top of every hour (UTC hour; in a zone with a half-hour offset that is :30 local time). |
+| Only with news | A digest is sent only when at least one wishlist item finished downloading since the last digest that was sent. Otherwise nothing is sent. |
+| What counts as finished | A download started automatically by the wishlist that ended in the `Completed` state. Failed or cancelled downloads are not listed. Files you download by hand from a wishlist item's results page are not linked to the item and are not listed. |
+| Failed send | If Home Assistant does not answer with a 2xx status, the cursor stays put and the next hour sends everything accumulated since the last successful digest. |
+| Length | At most the 10 newest items are listed. The list also stops earlier when `message_html` would grow past about 3 KB, to stay under the push size limit of Firebase Cloud Messaging (about 4 KB). Items left out are counted in a `+N more` line. Names longer than 80 characters are shortened; file names keep their extension. |
+| Curly braces | Home Assistant renders notify messages as templates, so an opening `{` in search texts and file names cannot start a template tag: `message_html` encodes every `{` as `&#123;`, and `message_text` puts a zero-width space after a `{` that is followed by `{`, `%` or `#`. `}` is left as is. |
+| Album and discography items | Shown as one `Folder:` line with the number of files that finished in that hour. An album that finishes across an hour boundary appears in two digests, each with the files of its own hour. |
+
+#### What a digest contains
+
+Per item: the exact search text, when it was added, how many times it was
+searched, and the downloaded file name including its extension (one `File:`
+line per file). At the end:
+
+| Count | Meaning |
+| --- | --- |
+| Wishlist items completed | All-time number of wishlist items with at least one completed download. The digest keeps the ids in its state file, so the count does not drop when old downloads are cleared from the transfer history. Items whose history was already pruned before the digest was first switched on are not counted. |
+| Wishlist items remaining | Enabled items without a completed download. |
+| Without search results | Remaining items whose last search found nothing and that never queued a download. This is an approximation: only the last search's match count is stored, so an item that found results once, long ago, but nothing usable since can be counted here. Items that were never searched are counted here too. |
+| With results | Remaining minus without search results. |
+
+Items deleted from the wishlist are ignored. Disabled items without a completed
+download are in neither count, so completed plus remaining can be less than the
+total number of wishlist items.
+
+#### State file and restarts
+
+The digest stores its progress in `wishlist-digest.json` in the application
+directory (next to `wishlist.db`; `/app` in Docker).
+
+| Situation | Behaviour |
+| --- | --- |
+| Enabled at startup (environment variable, CLI or YAML) | Watching starts at startup. The first digest says "since notifications were switched on at ...". |
+| Enabled at runtime (Apply Runtime or Save YAML) | Watching starts at the next full hour. Downloads that finish between switching on and that hour are not listed, but they are included in the counts. |
+| Restart | The state file survives; earlier completions are not sent again. |
+| Disabled and later enabled again | The state file is kept, so the next digest lists everything completed since the last digest that was sent. Delete `wishlist-digest.json` to start fresh. |
+| Crash right after Home Assistant accepted a digest | That one digest can be sent twice (at-least-once delivery). |
+| Corrupt state file (cannot be parsed) | Logged as a warning and re-initialised: watching restarts from the current time and the completed set is rebuilt from the download history (ids that were only kept in the old file are lost). History is never resent. |
+| State file temporarily unreadable (I/O or permission error) | Logged as a warning; that hour is skipped and the file is kept as is, so the next hour continues from the stored state. |
+
+#### Time zone
+
+Times in the message use the `dd-MM-yyyy HH:mm` format in the container's local
+time zone. If `TZ` is not set, all times are in **UTC**. Set it in your Docker
+Compose file, for example `TZ=Europe/Amsterdam`; see
+[Home Assistant](integrations/home-assistant.md#step-5-set-the-time-zone).
+
+#### Network and security
+
+- The webhook URL is treated as a secret: anyone who knows the webhook id can
+  trigger the automation. It is shown as `*****` in `GET /api/v0/options` and is
+  never written to the logs.
+- Private (LAN) addresses such as `http://192.168.1.10:8123` are allowed.
+  Redirects are refused, so use the final URL (for example `https://...` if a
+  reverse proxy redirects HTTP to HTTPS). The request times out after 10 seconds.
+- Body: a JSON object with `title`, `message_html` (for the Android Companion
+  app), `message_text` (plain text, for HASS.Agent) and `test` (`true` for a
+  test notification).
+
+#### Test notification
+
+`POST /api/v0/wishlist/digest/test` (administrators only; the **Send test
+notification** button in **System -> Integrations -> Notifications**) sends a test
+digest of the most recently completed wishlist items right away.
+
+- It uses the applied or saved webhook URL, never a URL typed in the form but not
+  yet applied. It works while the digest is still disabled.
+- It does not change the state file, so it does not affect the next hourly digest.
+- API responses: `400` "No Home Assistant webhook URL is configured." and `502`
+  "Home Assistant did not accept the test notification.". The web UI does not
+  show these texts: it shows "Test notification sent." or "The test
+  notification could not be sent. Check the webhook URL and whether Home
+  Assistant is reachable.", and the button is disabled while no webhook URL is
+  configured.
+- A success only proves that Home Assistant received the request. Home Assistant
+  answers `200` even for an unknown webhook id, so if nothing arrives on your
+  devices, check the automation trace in Home Assistant.
+
 # Other Configuration
 
 ## Instance Name

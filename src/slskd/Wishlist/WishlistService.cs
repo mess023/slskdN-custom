@@ -1993,7 +1993,7 @@ namespace slskd.Wishlist
             }
         }
 
-        private static string GetParentDirectory(string filename)
+        internal static string GetParentDirectory(string filename)
         {
             var normalized = filename.Replace('\\', '/');
             var lastSlash = normalized.LastIndexOf('/');

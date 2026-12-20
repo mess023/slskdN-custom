@@ -21,6 +21,7 @@ reject_pattern src/slskd/SourceFeeds/SourceFeedImportService.cs 'File\.WriteAllT
 reject_pattern src/slskd/Integrations/MusicBrainz/Radar/ArtistReleaseRadarService.cs 'File\.WriteAllText|File\.Move\(tempPath'
 reject_pattern src/slskd/Integrations/MusicBrainz/Overlay/MusicBrainzOverlayService.cs 'File\.WriteAllText|File\.Move\(tempPath'
 reject_pattern src/slskd/Mesh/Realm/SubjectIndex/RealmSubjectIndexService.cs 'File\.WriteAllText|File\.Move\(tempPath'
+reject_pattern src/slskd/Wishlist/WishlistDigestService.cs 'File\.WriteAllText|File\.Move\(tempPath'
 
 if [ "$failed" -ne 0 ]; then
   cat >&2 <<'MSG'

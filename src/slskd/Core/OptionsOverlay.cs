@@ -129,6 +129,12 @@ namespace slskd
             public PushoverOptionsPatch? Pushover { get; init; }
 
             /// <summary>
+            ///     Gets Home Assistant wishlist digest options.
+            /// </summary>
+            [Validate]
+            public HomeAssistantOptionsPatch? HomeAssistant { get; init; }
+
+            /// <summary>
             ///     Gets FTP integration options.
             /// </summary>
             [Validate]
@@ -236,6 +242,17 @@ namespace slskd
                 public bool? NotifyOnPrivateMessage { get; init; }
 
                 public bool? NotifyOnRoomMention { get; init; }
+            }
+
+            /// <summary>
+            ///     Home Assistant wishlist digest options.
+            /// </summary>
+            public record HomeAssistantOptionsPatch
+            {
+                public bool? Enabled { get; init; }
+
+                [Secret]
+                public string? WebhookUrl { get; init; }
             }
 
             /// <summary>

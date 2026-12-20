@@ -97,6 +97,9 @@ export const markAllViewed = async () => {
   return api.post('/wishlist/mark-all-viewed');
 };
 
+export const sendDigestTest = async () =>
+  (await api.post('/wishlist/digest/test')).data;
+
 export const getIgnoredResults = async (id) => {
   const data = (
     await api.get(`/wishlist/${encodeURIComponent(id)}/ignored-results`)

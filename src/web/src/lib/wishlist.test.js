@@ -49,6 +49,14 @@ describe('wishlist', () => {
     expect(api.post).toHaveBeenCalledWith('/wishlist/wish%2F1/search');
   });
 
+  it('posts the Home Assistant digest test to the relative wishlist route', async () => {
+    api.post.mockResolvedValue({ data: { items: 2 } });
+
+    await expect(wishlist.sendDigestTest()).resolves.toEqual({ items: 2 });
+
+    expect(api.post).toHaveBeenCalledWith('/wishlist/digest/test');
+  });
+
   it('manages ignored result routes with encoded identifiers', async () => {
     api.delete.mockResolvedValue({});
     api.get.mockResolvedValue({ data: [] });

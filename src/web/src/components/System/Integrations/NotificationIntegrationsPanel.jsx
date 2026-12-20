@@ -8,6 +8,7 @@ import { getApiErrorMessage } from '../../../lib/apiErrorMessages';
 import React, { useEffect, useState } from 'react';
 import * as YAML from 'yaml';
 import * as optionsApi from '../../../lib/options';
+import * as wishlistApi from '../../../lib/wishlist';
 import {
   Button,
   Card,
@@ -44,6 +45,9 @@ const getNtfyOptions = (options = {}) =>
 const getPushoverOptions = (options = {}) =>
   getOption(getIntegrationsOptions(options), 'pushover', 'Pushover') || {};
 
+const getHomeAssistantOptions = (options = {}) =>
+  getOption(getIntegrationsOptions(options), 'homeAssistant', 'HomeAssistant') || {};
+
 const boolLabel = (value, trueText = 'Enabled', falseText = 'Disabled') => (
   <Label>
     <Label.Detail>
@@ -68,8 +72,14 @@ const buildNotificationForm = (options = {}) => {
   const pushbullet = getPushbulletOptions(options);
   const ntfy = getNtfyOptions(options);
   const pushover = getPushoverOptions(options);
+  const homeAssistant = getHomeAssistantOptions(options);
 
   return {
+    haEnabled: Boolean(getOption(homeAssistant, 'enabled', 'Enabled')),
+    haWebhookUrl: '',
+    haWebhookUrlConfigured: isConfigured(
+      getOption(homeAssistant, 'webhookUrl', 'WebhookUrl'),
+    ),
     ntfyAccessToken: '',
     ntfyAccessTokenConfigured: isConfigured(
       getOption(ntfy, 'accessToken', 'AccessToken'),
@@ -160,6 +170,13 @@ const NotificationIntegrationsPanel = ({ options }) => {
       !form.pushoverTokenConfigured &&
       !form.pushoverToken.trim() &&
       'Pushover needs an API token before notifications can be sent.',
+    form.haEnabled &&
+      !form.haWebhookUrlConfigured &&
+      !form.haWebhookUrl.trim() &&
+      interfaceText('Home Assistant needs a webhook URL before the digest can be sent.'),
+    form.haWebhookUrl.trim() &&
+      !/^https?:\/\/\S+$/i.test(form.haWebhookUrl.trim()) &&
+      interfaceText('The Home Assistant webhook URL must start with http:// or https://.'),
   ].filter(Boolean);
 
   const buildOverlay = () => {
@@ -203,8 +220,15 @@ const NotificationIntegrationsPanel = ({ options }) => {
       pushoverPatch.token = form.pushoverToken.trim();
     }
 
+    const homeAssistantPatch = { enabled: form.haEnabled };
+
+    if (form.haWebhookUrl.trim()) {
+      homeAssistantPatch.webhookUrl = form.haWebhookUrl.trim();
+    }
+
     return {
       integration: {
+        homeAssistant: homeAssistantPatch,
         ntfy: ntfyPatch,
         pushbullet: pushbulletPatch,
         pushover: pushoverPatch,
@@ -216,9 +240,13 @@ const NotificationIntegrationsPanel = ({ options }) => {
     const pushbulletPatch = overlay.integration.pushbullet;
     const ntfyPatch = overlay.integration.ntfy;
     const pushoverPatch = overlay.integration.pushover;
+    const homeAssistantPatch = overlay.integration.homeAssistant;
 
     setForm((current) => ({
       ...current,
+      haWebhookUrl: '',
+      haWebhookUrlConfigured:
+        current.haWebhookUrlConfigured || Boolean(homeAssistantPatch.webhookUrl),
       ntfyAccessToken: '',
       ntfyAccessTokenConfigured:
         current.ntfyAccessTokenConfigured || Boolean(ntfyPatch.accessToken),
@@ -269,6 +297,7 @@ const NotificationIntegrationsPanel = ({ options }) => {
       const pushbulletPatch = overlay.integration.pushbullet;
       const ntfyPatch = overlay.integration.ntfy;
       const pushoverPatch = overlay.integration.pushover;
+      const homeAssistantPatch = overlay.integration.homeAssistant;
 
       set(['integrations', 'pushbullet', 'enabled'], pushbulletPatch.enabled);
       set(
@@ -337,6 +366,14 @@ const NotificationIntegrationsPanel = ({ options }) => {
         set(['integrations', 'pushover', 'token'], pushoverPatch.token);
       }
 
+      set(['integrations', 'home_assistant', 'enabled'], homeAssistantPatch.enabled);
+      if (homeAssistantPatch.webhookUrl) {
+        set(
+          ['integrations', 'home_assistant', 'webhook_url'],
+          homeAssistantPatch.webhookUrl,
+        );
+      }
+
       await optionsApi.updateYaml({ yaml: document.toString() });
       markSecretsConfigured(overlay);
       setMessage({
@@ -347,6 +384,30 @@ const NotificationIntegrationsPanel = ({ options }) => {
       setMessage({
         negative: true,
         text: getApiErrorMessage(error, { t: interfaceText }),
+      });
+    } finally {
+      setSavingAction('');
+    }
+  };
+
+  const sendDigestTest = async () => {
+    setSavingAction('test');
+    setMessage(null);
+
+    try {
+      await wishlistApi.sendDigestTest();
+      setMessage({
+        positive: true,
+        text: interfaceText('Test notification sent.'),
+      });
+    } catch (error) {
+      setMessage({
+        negative: true,
+        text: getApiErrorMessage(
+          error,
+          { t: interfaceText },
+          'The test notification could not be sent. Check the webhook URL and whether Home Assistant is reachable.',
+        ),
       });
     } finally {
       setSavingAction('');
@@ -391,6 +452,7 @@ const NotificationIntegrationsPanel = ({ options }) => {
               ? <LocalizedText source={"Configured"} />
               : <LocalizedText source={"Missing"} />}
           </Label>
+          {boolLabel(form.haEnabled, 'Home Assistant On', 'Home Assistant Off')}
         </div>
 
         {!remoteConfiguration && (
@@ -675,6 +737,59 @@ const NotificationIntegrationsPanel = ({ options }) => {
                 }
                {...interfaceTextProps("Send Pushover notifications when your username is mentioned in a joined room.")}/>
             </Form.Group>
+          </Segment>
+
+          <Segment>
+            <Header as="h4">
+              <Icon name="home" />
+              <LocalizedText source={"Home Assistant wishlist digest"} /></Header>
+            <Popup
+              content={interfaceText("Send an hourly message to a Home Assistant webhook when wishlist items have finished downloading.")}
+              trigger={
+                <Checkbox
+                  aria-label={interfaceText("Enable the Home Assistant wishlist digest")}
+                  checked={form.haEnabled}
+                  disabled={!remoteConfiguration || saving}
+                  label={interfaceText("Enable hourly digest")}
+                  onChange={(_, { checked }) => update('haEnabled', checked)}
+                  toggle
+                 {...interfaceTextProps("Enable the Home Assistant wishlist digest")}/>
+              }
+             {...interfaceTextProps("Send an hourly message to a Home Assistant webhook when wishlist items have finished downloading.")}/>
+            <Popup
+              content={interfaceText("A webhook is a private address that starts a Home Assistant automation when slskdN sends a message to it, for example http://homeassistant.local:8123/api/webhook/your-id.")}
+              trigger={
+                <Form.Input
+                  aria-label={interfaceText("Home Assistant webhook URL")}
+                  autoComplete="new-password"
+                  disabled={!remoteConfiguration || saving}
+                  label={interfaceText("Webhook URL")}
+                  onChange={(_, { value }) => update('haWebhookUrl', value)}
+                  placeholder={interfaceText(form.haWebhookUrlConfigured
+                    ? 'Configured'
+                    : 'Home Assistant webhook URL')}
+                  type="password"
+                  value={form.haWebhookUrl}
+                 {...interfaceTextProps("Home Assistant webhook URL")}/>
+              }
+             {...interfaceTextProps("A webhook is a private address that starts a Home Assistant automation when slskdN sends a message to it, for example http://homeassistant.local:8123/api/webhook/your-id.")}/>
+            <Popup
+              content={interfaceText("Sends a digest of the most recently completed wishlist items to the applied webhook URL now. Apply or save your changes first.")}
+              trigger={
+                <span>
+                  <Button
+                    disabled={!form.haWebhookUrlConfigured || saving}
+                    icon
+                    labelPosition="left"
+                    loading={savingAction === 'test'}
+                    onClick={sendDigestTest}
+                    type="button"
+                  >
+                    <Icon name="paper plane outline" />
+                    <LocalizedText source={"Send test notification"} /></Button>
+                </span>
+              }
+             {...interfaceTextProps("Sends a digest of the most recently completed wishlist items to the applied webhook URL now. Apply or save your changes first.")}/>
           </Segment>
         </Form>
 

@@ -22,6 +22,7 @@ For dev or build tags, use the same logical version string embedded in the tag.
 
 ## [Unreleased]
 
+- Wishlist: optional hourly Home Assistant digest (`integrations.home_assistant`) that lists each newly completed wishlist item with its search text and downloaded file name, plus completed and remaining counts; sent only when something new finished, with a "Send test notification" button under System -> Integrations -> Notifications. Setup guide: `docs/integrations/home-assistant.md`.
 - Security: release tag validation is bounded and shell-safe, and manual publisher recovery is limited to the main-branch workflow.
 - CI: Add exact job-scoped JIT labels to shared runner builds and security scans.
 - Security: schema migrations now map added columns to fixed SQL statements, Less package aliases reject traversal and symlink escapes, and the VPN relay drops all capabilities except `NET_ADMIN`.

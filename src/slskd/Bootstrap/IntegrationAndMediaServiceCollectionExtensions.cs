@@ -4,6 +4,7 @@
 namespace slskd.Bootstrap;
 
 using System.IO;
+using System.Net.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -55,6 +56,13 @@ public static class IntegrationAndMediaServiceCollectionExtensions
 
         services.AddSingleton<Wishlist.IWishlistService, Wishlist.WishlistService>();
         services.AddHostedService(provider => (Wishlist.WishlistService)provider.GetRequiredService<Wishlist.IWishlistService>());
+        services.AddSingleton(provider => new Wishlist.WishlistDigestService(
+            provider.GetRequiredService<IDbContextFactory<Wishlist.WishlistDbContext>>(),
+            provider.GetRequiredService<IDbContextFactory<Transfers.TransfersDbContext>>(),
+            provider.GetRequiredService<IHttpClientFactory>(),
+            provider.GetRequiredService<IOptionsMonitor<slskd.Options>>(),
+            Path.Combine(Program.AppDirectory, "wishlist-digest.json")));
+        services.AddHostedService(provider => provider.GetRequiredService<Wishlist.WishlistDigestService>());
         services.AddSingleton<SourceFeeds.ISpotifyConnectionService, SourceFeeds.SpotifyConnectionService>();
         services.AddSingleton<SourceFeeds.ISourceFeedImportService, SourceFeeds.SourceFeedImportService>();
 
